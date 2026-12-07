@@ -1,22 +1,21 @@
 package com.tinybad.varrockherald;
 
-import java.io.File;
 import java.util.concurrent.ScheduledExecutorService;
+import javax.annotation.Nullable;
 import javax.inject.Inject;
 import javax.inject.Singleton;
 import lombok.extern.slf4j.Slf4j;
-import net.runelite.client.RuneLite;
 import net.runelite.client.audio.AudioPlayer;
+import net.runelite.client.util.Filepath;
 
 @Slf4j
 @Singleton
 public class HeraldSoundPlayer
 {
-	public static final File CUSTOM_SOUNDS_DIR = new File(new File(RuneLite.RUNELITE_DIR, "varrock-herald"), "sounds");
-
 	private final AudioPlayer audioPlayer;
 	private final VarrockHeraldConfig config;
 	private final ScheduledExecutorService executor;
+	private volatile Filepath customSoundsDir;
 
 	@Inject
 	public HeraldSoundPlayer(AudioPlayer audioPlayer, VarrockHeraldConfig config, ScheduledExecutorService executor)
@@ -24,6 +23,11 @@ public class HeraldSoundPlayer
 		this.audioPlayer = audioPlayer;
 		this.config = config;
 		this.executor = executor;
+	}
+
+	public void setCustomSoundsDir(@Nullable Filepath customSoundsDir)
+	{
+		this.customSoundsDir = customSoundsDir;
 	}
 
 	public void playTierFanfare(DropTier tier, boolean isDouble)
@@ -53,8 +57,9 @@ public class HeraldSoundPlayer
 		{
 			try
 			{
-				File customFile = new File(CUSTOM_SOUNDS_DIR, fileName);
-				if (customFile.isFile() && customFile.canRead())
+				Filepath soundsDir = customSoundsDir;
+				Filepath customFile = soundsDir != null ? soundsDir.joinSegment(fileName) : null;
+				if (customFile != null && customFile.isFile())
 				{
 					audioPlayer.play(customFile, gainDb);
 				}

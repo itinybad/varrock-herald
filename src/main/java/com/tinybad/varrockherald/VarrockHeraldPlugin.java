@@ -60,6 +60,7 @@ import net.runelite.http.api.item.ItemPrice;
 @Slf4j
 @PluginDescriptor(
 	name = "The Varrock Herald",
+	internalName = "varrock-herald",
 	description = "Front-page Varrock Herald newspaper celebrations for high-value drops, pets, and rare untradeables.",
 	tags = {"loot", "drop", "popup", "celebration", "newspaper", "varrock", "herald", "pet", "untradeable", "collection log"}
 )
@@ -160,6 +161,9 @@ public class VarrockHeraldPlugin extends Plugin
 	@Inject
 	private VarrockHeraldOverlay overlay;
 
+	@Inject
+	private HeraldSoundPlayer soundPlayer;
+
 	private volatile VarrockHeraldPanel panel;
 	private NavigationButton navButton;
 
@@ -192,6 +196,15 @@ public class VarrockHeraldPlugin extends Plugin
 	protected void startUp()
 	{
 		running = true;
+		try
+		{
+			soundPlayer.setCustomSoundsDir(getPluginDirectory().joinSegment("sounds"));
+		}
+		catch (Exception ex)
+		{
+			log.debug("Failed to resolve Varrock Herald plugin data directory", ex);
+			soundPlayer.setCustomSoundsDir(null);
+		}
 		DropRates.ensureLoaded(gson);
 		historyStore.load();
 		filterStore.loadIconCache();
@@ -226,6 +239,7 @@ public class VarrockHeraldPlugin extends Plugin
 	protected void shutDown()
 	{
 		running = false;
+		soundPlayer.setCustomSoundsDir(null);
 		cancelPendingBatch();
 		overlay.setScreenshotCallback(null);
 		overlayManager.remove(overlay);

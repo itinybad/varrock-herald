@@ -418,7 +418,7 @@ public interface VarrockHeraldConfig extends Config
 	@ConfigItem(
 		keyName = "enableSound",
 		name = "Play Herald Fanfares",
-		description = "Play tier-scaled newspaper fanfare and wax stamp audio. Custom WAVs can be placed in ~/.runelite/varrock-herald/sounds/.",
+		description = "Play tier-scaled newspaper fanfare and wax stamp audio. Custom WAVs can be placed in ~/.runelite/plugin-data/varrock-herald/sounds/.",
 		section = audioSection,
 		position = 0
 	)

@@ -35,7 +35,7 @@ Celebrate high-value drops (including duplicate drops), pets, rare untradeables,
 - **CC0 Audio & Custom Sound Overrides**
   - Includes 5 CC0 fanfares and an original wax seal stamp sound.
   - To override any sound with your own `.wav` file, place files named `rare.wav`, `epic.wav`, `legendary.wav`, `mythic.wav`, `pet.wav`, or `stamp.wav` in:
-    `~/.runelite/varrock-herald/sounds/`
+    `~/.runelite/plugin-data/varrock-herald/sounds/`
 - **Silent Peak-Moment Auto-Screenshots**
   - Optionally saves screenshots cleanly into `Varrock Herald/` at the peak visual moment (after the wax seal lands, never on previews or archive replays).
 
