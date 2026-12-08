@@ -1,6 +1,8 @@
 package com.tinybad.varrockherald;
 
 import com.google.gson.Gson;
+import java.awt.Rectangle;
+import net.runelite.api.HitsplatID;
 import org.junit.Assert;
 import org.junit.BeforeClass;
 import org.junit.Test;
@@ -126,6 +128,69 @@ public class DropRatesTest
 		String utc = VarrockHeraldOverlay.formatMastheadDate(1796654400000L, VarrockHeraldConfig.MastheadDateFormat.UTC_DATE_TIME);
 		Assert.assertNotNull(utc);
 		Assert.assertTrue("UTC format should end with UTC: " + utc, utc.endsWith("UTC"));
+	}
+
+	@Test
+	public void testDamageHitsplatFiltering()
+	{
+		Assert.assertTrue(VarrockHeraldPlugin.isDamageHitsplat(HitsplatID.DAMAGE_ME, 12));
+		Assert.assertTrue(VarrockHeraldPlugin.isDamageHitsplat(HitsplatID.POISON, 4));
+		Assert.assertTrue(VarrockHeraldPlugin.isDamageHitsplat(HitsplatID.VENOM, 8));
+		Assert.assertTrue(VarrockHeraldPlugin.isDamageHitsplat(HitsplatID.BURN, 2));
+
+		// Ignore 0-damage hits, blocks, and healing/restore splats
+		Assert.assertFalse(VarrockHeraldPlugin.isDamageHitsplat(HitsplatID.DAMAGE_ME, 0));
+		Assert.assertFalse(VarrockHeraldPlugin.isDamageHitsplat(HitsplatID.BLOCK_ME, 0));
+		Assert.assertFalse(VarrockHeraldPlugin.isDamageHitsplat(HitsplatID.BLOCK_ME, 5));
+		Assert.assertFalse(VarrockHeraldPlugin.isDamageHitsplat(HitsplatID.HEAL, 20));
+		Assert.assertFalse(VarrockHeraldPlugin.isDamageHitsplat(HitsplatID.SANITY_RESTORE, 10));
+	}
+
+	@Test
+	public void testWildernessPlacementAndChatboxLayout()
+	{
+		Assert.assertEquals(
+			VarrockHeraldOverlay.Placement.TOP_CENTER,
+			VarrockHeraldPlugin.resolveOverlayPlacement(false, VarrockHeraldConfig.WildernessMode.ABOVE_CHATBOX)
+		);
+		Assert.assertEquals(
+			VarrockHeraldOverlay.Placement.ABOVE_CHATBOX,
+			VarrockHeraldPlugin.resolveOverlayPlacement(true, VarrockHeraldConfig.WildernessMode.ABOVE_CHATBOX)
+		);
+		Assert.assertEquals(
+			VarrockHeraldOverlay.Placement.OVER_CHATBOX,
+			VarrockHeraldPlugin.resolveOverlayPlacement(true, VarrockHeraldConfig.WildernessMode.OVER_CHATBOX)
+		);
+		Assert.assertEquals(
+			VarrockHeraldOverlay.Placement.TOP_CENTER,
+			VarrockHeraldPlugin.resolveOverlayPlacement(true, VarrockHeraldConfig.WildernessMode.NORMAL)
+		);
+
+		// Resizable 1280x800 with open chatbox at bottom-left
+		Rectangle chatArea = new Rectangle(0, 635, 519, 142);
+		Rectangle chatControls = new Rectangle(0, 777, 519, 23);
+
+		VarrockHeraldOverlay.LayoutBox above = VarrockHeraldOverlay.computeLayout(
+			VarrockHeraldOverlay.Placement.ABOVE_CHATBOX, 458, 226, 1.0, 44, 1280, 800, 1280, 800, chatArea, chatControls
+		);
+		Assert.assertTrue(above.compactWilderness);
+		Assert.assertTrue(above.queueAbove);
+		Assert.assertTrue("Above Chatbox bottom edge should stay above chatbox top (635)", above.cy + (226 * above.scale) / 2.0 <= 630.0);
+		Assert.assertTrue("Above Chatbox should stay on the left side", above.cx < 400);
+
+		VarrockHeraldOverlay.LayoutBox over = VarrockHeraldOverlay.computeLayout(
+			VarrockHeraldOverlay.Placement.OVER_CHATBOX, 458, 226, 1.0, 44, 1280, 800, 1280, 800, chatArea, chatControls
+		);
+		Assert.assertTrue(over.compactWilderness);
+		Assert.assertEquals(259, over.cx);
+		Assert.assertEquals(706, over.cy);
+
+		// Collapsed chatbox fallback (chatArea null, controls bar visible)
+		VarrockHeraldOverlay.LayoutBox collapsed = VarrockHeraldOverlay.computeLayout(
+			VarrockHeraldOverlay.Placement.OVER_CHATBOX, 458, 226, 1.0, 44, 1280, 800, 1280, 800, null, chatControls
+		);
+		Assert.assertTrue(collapsed.compactWilderness);
+		Assert.assertTrue("Collapsed chatbox fallback should sit above controls bar", collapsed.cy + (226 * collapsed.scale) / 2.0 <= 772.0);
 	}
 
 	private static void assertRate(String source, String item, String expectedDisplay)

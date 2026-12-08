@@ -38,6 +38,10 @@ Celebrate high-value drops (including duplicate drops), pets, rare untradeables,
     `~/.runelite/plugin-data/varrock-herald/sounds/`
 - **Silent Peak-Moment Auto-Screenshots**
   - Optionally saves screenshots cleanly into `Varrock Herald/` at the peak visual moment (after the wax seal lands, never on previews or archive replays).
+- **Wilderness & Combat Safety**
+  - **Wilderness Display Mode** (default `Above Chatbox`): Automatically relocates Wilderness drops to a compact, glare-free bottom-left broadsheet above your chatbox (`Above Chatbox`), fits them directly over the chatbox (`Over Chatbox`) for zero 3D viewport obstruction, holds them until you leave the Wilderness (`Delay Until Safe`), or silently archives them (`Archive Only`).
+  - **Fade on Mouse Hover** (enabled by default): Smoothly fades the newspaper to low opacity whenever your mouse moves over it so you can see and click straight through.
+  - **Dismiss on Damage** (enabled by default): Immediately fades out the active newspaper if you take real damage (`> 0`, ignoring heals and 0-damage blocks) while keeping the drop saved in your Archive.
 
 ## Configuration Highlights
 
@@ -45,6 +49,7 @@ Celebrate high-value drops (including duplicate drops), pets, rare untradeables,
 - **Untradeables & Filters**: Toggle pets and built-in rare untradeables, or manage Whitelist / Blacklist via config CSV or the visual `Items & Filters` panel tab.
 - **Portrait Poses**: Pick a preset emote per tier, `Current Model Pose`, or `Custom Anim ID` + frame.
 - **Newspaper Visuals**: Scale, top margin, duration, masthead date/time format (`Date Only`, `Local Date & Time`, `UTC Date & Time`, `Off`), motion toggles, native CLog suppression, and preview tools toggle.
+- **Safety & Wilderness**: Wilderness display mode (`Above Chatbox`, `Over Chatbox`, `Delay Until Safe`, `Archive Only`, `Normal`), mouse-hover fade, and dismiss-on-damage protection.
 - **Audio, Screenshots & Chat**: Volume, silent auto-screenshot minimum tier, and local chat announcement toggle.
 
 ## Credits & Licensing

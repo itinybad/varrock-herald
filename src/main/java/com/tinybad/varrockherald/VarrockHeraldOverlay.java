@@ -11,6 +11,7 @@ import java.awt.GradientPaint;
 import java.awt.Graphics2D;
 import java.awt.Polygon;
 import java.awt.RadialGradientPaint;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.geom.AffineTransform;
@@ -38,6 +39,9 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.Client;
 import net.runelite.api.IconID;
 import net.runelite.api.IndexedSprite;
+import net.runelite.api.Point;
+import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.widgets.Widget;
 import net.runelite.client.game.ItemManager;
 import net.runelite.client.ui.FontManager;
 import net.runelite.client.ui.overlay.Overlay;
@@ -50,8 +54,18 @@ import net.runelite.client.util.ImageUtil;
 @Singleton
 public class VarrockHeraldOverlay extends Overlay
 {
+	public enum Placement
+	{
+		TOP_CENTER,
+		ABOVE_CHATBOX,
+		OVER_CHATBOX
+	}
+
 	private static final long SCREENSHOT_MS = 1120L;
 	private static final long QUEUED_FAST_DURATION_MS = 3200L;
+	private static final long DISMISS_FADE_MS = 160L;
+	private static final float HOVER_MIN_ALPHA = 0.15f;
+	private static final double HOVER_PADDING_PX = 10.0;
 
 	private static final DateTimeFormatter FMT_DATE_ONLY =
 		DateTimeFormatter.ofPattern("MMM dd, yyyy", Locale.US);
@@ -79,6 +93,7 @@ public class VarrockHeraldOverlay extends Overlay
 	private volatile Consumer<HeraldEdition> screenshotCallback;
 	private volatile boolean clearParticlesRequested;
 	private long lastFrameNanos;
+	private float hoverAlpha = 1.0f;
 
 	@Inject
 	public VarrockHeraldOverlay(
@@ -121,17 +136,28 @@ public class VarrockHeraldOverlay extends Overlay
 
 	public synchronized void enqueue(HeraldEdition edition, boolean interruptCurrent, boolean allowScreenshot)
 	{
+		enqueue(edition, interruptCurrent, allowScreenshot, Placement.TOP_CENTER);
+	}
+
+	public synchronized void enqueue(
+		HeraldEdition edition,
+		boolean interruptCurrent,
+		boolean allowScreenshot,
+		Placement placement
+	)
+	{
 		if (edition == null || edition.getPrimaryTier() == null || edition.getDrops() == null || edition.getDrops().isEmpty())
 		{
 			return;
 		}
+		Placement resolvedPlacement = placement != null ? placement : Placement.TOP_CENTER;
 		if (interruptCurrent)
 		{
 			queue.clear();
-			startEdition(edition, allowScreenshot);
+			startEdition(edition, allowScreenshot, resolvedPlacement);
 			return;
 		}
-		queue.addLast(new QueuedEdition(edition, allowScreenshot));
+		queue.addLast(new QueuedEdition(edition, allowScreenshot, resolvedPlacement));
 		// Priority sort queued items (highest intensity / value first)
 		List<QueuedEdition> sorted = new ArrayList<>(queue);
 		sorted.sort(Comparator
@@ -144,6 +170,21 @@ public class VarrockHeraldOverlay extends Overlay
 		{
 			startNext();
 		}
+	}
+
+	public synchronized boolean hasActivePress()
+	{
+		return active != null && active.dismissStartMs == 0L;
+	}
+
+	public synchronized void dismissAllSmoothly()
+	{
+		queue.clear();
+		if (active != null && active.dismissStartMs == 0L)
+		{
+			active.dismissStartMs = System.currentTimeMillis();
+		}
+		clearParticlesRequested = true;
 	}
 
 	public synchronized void clearAll()
@@ -159,7 +200,7 @@ public class VarrockHeraldOverlay extends Overlay
 		QueuedEdition next = queue.pollFirst();
 		if (next != null)
 		{
-			startEdition(next.edition, next.allowScreenshot);
+			startEdition(next.edition, next.allowScreenshot, next.placement);
 		}
 		else
 		{
@@ -171,19 +212,21 @@ public class VarrockHeraldOverlay extends Overlay
 	{
 		final HeraldEdition edition;
 		final boolean allowScreenshot;
+		final Placement placement;
 
-		QueuedEdition(HeraldEdition edition, boolean allowScreenshot)
+		QueuedEdition(HeraldEdition edition, boolean allowScreenshot, Placement placement)
 		{
 			this.edition = edition;
 			this.allowScreenshot = allowScreenshot;
+			this.placement = placement;
 		}
 	}
 
-	private void startEdition(HeraldEdition edition, boolean allowScreenshot)
+	private void startEdition(HeraldEdition edition, boolean allowScreenshot, Placement placement)
 	{
 		long baseMs = Math.max(2000L, config.displayDurationMs());
 		long tierBonus = (edition.getPrimaryTier().getIntensity() - 1) * 450L + (edition.isDoubleEdition() ? 700L : 0L);
-		active = new ActivePress(edition, System.currentTimeMillis(), baseMs + tierBonus, allowScreenshot);
+		active = new ActivePress(edition, System.currentTimeMillis(), baseMs + tierBonus, allowScreenshot, placement);
 		soundPlayer.playTierFanfare(edition.getPrimaryTier(), edition.isDoubleEdition());
 	}
 
@@ -215,15 +258,23 @@ public class VarrockHeraldOverlay extends Overlay
 
 		if (current == null && fireworks.isEmpty() && coins.isEmpty() && waxPuffs.isEmpty())
 		{
+			hoverAlpha = 1.0f;
 			return null;
 		}
 
+		int cw = client.getCanvasWidth();
+		int ch = client.getCanvasHeight();
 		int vw = client.getViewportWidth();
 		int vh = client.getViewportHeight();
 		if (vw <= 0 || vh <= 0)
 		{
-			vw = client.getCanvasWidth();
-			vh = client.getCanvasHeight();
+			vw = cw;
+			vh = ch;
+		}
+		if (cw <= 0 || ch <= 0)
+		{
+			cw = vw;
+			ch = vh;
 		}
 		if (vw <= 0 || vh <= 0)
 		{
@@ -240,10 +291,14 @@ public class VarrockHeraldOverlay extends Overlay
 
 			if (current != null)
 			{
-				renderActivePress(g2, current, vw, vh, queuedCount, nextQueued);
+				renderActivePress(g2, current, vw, vh, cw, ch, dt, queuedCount, nextQueued);
+			}
+			else
+			{
+				hoverAlpha = 1.0f;
 			}
 
-			updateAndDrawCoins(g2, step, vh);
+			updateAndDrawCoins(g2, step, Math.max(vh, ch));
 			updateAndDrawWaxPuffs(g2, step);
 		}
 		finally
@@ -259,6 +314,9 @@ public class VarrockHeraldOverlay extends Overlay
 		ActivePress press,
 		int vw,
 		int vh,
+		int cw,
+		int ch,
+		float dt,
 		int queuedCount,
 		HeraldEdition nextQueued
 	)
@@ -267,7 +325,26 @@ public class VarrockHeraldOverlay extends Overlay
 		long elapsed = Math.max(0L, now - press.startMs);
 		long totalMs = queuedCount > 0 ? Math.min(press.durationMs, QUEUED_FAST_DURATION_MS) : press.durationMs;
 
-		if (elapsed >= totalMs)
+		boolean dismissing = press.dismissStartMs > 0L;
+		float dismissAlpha = 1.0f;
+		if (dismissing)
+		{
+			long dismissElapsed = Math.max(0L, now - press.dismissStartMs);
+			if (dismissElapsed >= DISMISS_FADE_MS)
+			{
+				synchronized (this)
+				{
+					if (active == press)
+					{
+						active = null;
+					}
+				}
+				hoverAlpha = 1.0f;
+				return;
+			}
+			dismissAlpha = (float) Math.max(0.0, 1.0 - (double) dismissElapsed / DISMISS_FADE_MS);
+		}
+		else if (elapsed >= totalMs)
 		{
 			synchronized (this)
 			{
@@ -283,8 +360,53 @@ public class VarrockHeraldOverlay extends Overlay
 		DropTier tier = edition.getPrimaryTier();
 		boolean isDouble = edition.isDoubleEdition();
 
-		long landMs = landingDurationFor(tier, isDouble);
-		long stampMs = stampDelayFor(tier, isDouble);
+		double userScale = Math.max(0.6, Math.min(1.4, config.scalePercent() / 100.0));
+		int pw = isDouble ? 476 : 458;
+		int ph = isDouble ? 242 : 226;
+
+		Rectangle chatAreaBounds = null;
+		Rectangle chatControlsBounds = null;
+		if (press.placement != Placement.TOP_CENTER)
+		{
+			chatAreaBounds = getVisibleWidgetBounds(InterfaceID.Chatbox.CHATAREA);
+			chatControlsBounds = getVisibleWidgetBounds(InterfaceID.Chatbox.CONTROLS);
+		}
+		LayoutBox layout = computeLayout(
+			press.placement,
+			pw,
+			ph,
+			userScale,
+			config.topOffsetPx(),
+			vw,
+			vh,
+			cw,
+			ch,
+			chatAreaBounds,
+			chatControlsBounds
+		);
+		double effectiveScale = layout.scale;
+		int cx = layout.cx;
+		int cy = layout.cy;
+		boolean compactWildy = layout.compactWilderness;
+
+		// Smoothly fade on mouse hover so players can see and click straight through without blocking clicks
+		boolean hovered = false;
+		if (config.fadeOnHover())
+		{
+			Point mouse = client.getMouseCanvasPosition();
+			if (mouse != null && mouse.getX() >= 0 && mouse.getY() >= 0)
+			{
+				double halfW = (pw * effectiveScale) / 2.0 + HOVER_PADDING_PX;
+				double halfH = (ph * effectiveScale) / 2.0 + HOVER_PADDING_PX;
+				hovered = Math.abs(mouse.getX() - cx) <= halfW && Math.abs(mouse.getY() - cy) <= halfH;
+			}
+		}
+		float targetHoverAlpha = hovered ? HOVER_MIN_ALPHA : 1.0f;
+		float lerpRate = Math.min(1.0f, Math.max(0.15f, dt * 14.0f));
+		hoverAlpha += (targetHoverAlpha - hoverAlpha) * lerpRate;
+
+		long landMs = compactWildy ? 260L : landingDurationFor(tier, isDouble);
+		long stampMs = compactWildy ? 560L : stampDelayFor(tier, isDouble);
 		boolean hasWaxSeal = isDouble || tier != DropTier.RARE;
 
 		double progress = Math.min(1.0, (double) elapsed / totalMs);
@@ -293,40 +415,36 @@ public class VarrockHeraldOverlay extends Overlay
 		double enterT = Math.min(1.0, (double) elapsed / landMs);
 		double easeOut = 1.0 - Math.pow(1.0 - enterT, 3.0);
 
-		double userScale = Math.max(0.6, Math.min(1.4, config.scalePercent() / 100.0));
-		int pw = isDouble ? 476 : 458;
-		int ph = isDouble ? 242 : 226;
-
-		int cx = vw / 2;
-		int cy = config.topOffsetPx() + (int) Math.round((ph * userScale) / 2.0);
-
-		// Landing particle bursts
-		if (elapsed >= landMs && !press.landedDone)
+		// Landing particle bursts (suppressed in compact Wilderness placement or while dismissing)
+		if (!dismissing && elapsed >= landMs && !press.landedDone)
 		{
 			press.landedDone = true;
-			if (config.enableCoinRain() && (tier.getCoinCount() > 0 || isDouble))
+			if (!compactWildy && config.enableCoinRain() && (tier.getCoinCount() > 0 || isDouble))
 			{
 				spawnCoins(cx, cy, isDouble ? 56 : tier.getCoinCount());
 			}
 		}
 
 		// Delayed wax seal SLAM (Epic+, Pet & Double only; Rare uses a quiet printed rubber ink stamp)
-		if (hasWaxSeal && config.enableWaxSeal() && elapsed >= stampMs && !press.stampDone)
+		if (!dismissing && hasWaxSeal && config.enableWaxSeal() && elapsed >= stampMs && !press.stampDone)
 		{
 			press.stampDone = true;
 			soundPlayer.playWaxStamp();
-			Color puffCol = (tier.isEmeraldSeal() && !isDouble) ? new Color(0x10, 0xB9, 0x81) : new Color(0xDC, 0x26, 0x26);
-			int puffX = (int) (cx + ((pw / 2.0) - 24) * userScale);
-			int puffY = (int) (cy + ((ph / 2.0) - 26) * userScale);
-			spawnWaxPuff(puffX, puffY, puffCol);
-			if (isDouble || tier == DropTier.MYTHIC)
+			if (!compactWildy)
 			{
-				spawnWaxPuff(puffX, puffY, new Color(0xFB, 0xBF, 0x24));
+				Color puffCol = (tier.isEmeraldSeal() && !isDouble) ? new Color(0x10, 0xB9, 0x81) : new Color(0xDC, 0x26, 0x26);
+				int puffX = (int) (cx + ((pw / 2.0) - 24) * effectiveScale);
+				int puffY = (int) (cy + ((ph / 2.0) - 26) * effectiveScale);
+				spawnWaxPuff(puffX, puffY, puffCol);
+				if (isDouble || tier == DropTier.MYTHIC)
+				{
+					spawnWaxPuff(puffX, puffY, new Color(0xFB, 0xBF, 0x24));
+				}
 			}
 		}
 
-		// Silent peak-moment auto-screenshot (real drops only, never previews or archive replays!)
-		if (press.allowScreenshot && elapsed >= SCREENSHOT_MS && !press.screenshotDone)
+		// Silent peak-moment auto-screenshot (real drops only, never previews, archive replays, or mid-dismiss!)
+		if (!dismissing && press.allowScreenshot && elapsed >= SCREENSHOT_MS && !press.screenshotDone)
 		{
 			press.screenshotDone = true;
 			Consumer<HeraldEdition> cb = screenshotCallback;
@@ -336,15 +454,15 @@ public class VarrockHeraldOverlay extends Overlay
 			}
 		}
 
-		// Flanking OSRS 99-style fireworks
-		int fwTotal = config.enableFireworks() ? (isDouble ? 6 : tier.getFireworkWaves()) : 0;
+		// Flanking OSRS 99-style fireworks (disabled in compact Wilderness placement to keep sightlines clear)
+		int fwTotal = (!dismissing && !compactWildy && config.enableFireworks()) ? (isDouble ? 6 : tier.getFireworkWaves()) : 0;
 		if (fwTotal > 0 && elapsed > landMs)
 		{
 			int wave = (int) ((elapsed - landMs) / 540L);
 			if (wave > press.lastFireworkWave && wave < fwTotal)
 			{
 				press.lastFireworkWave = wave;
-				int sideSpread = Math.max(70, (int) (pw * userScale * 0.52) + 45);
+				int sideSpread = Math.max(70, (int) (pw * effectiveScale * 0.52) + 45);
 				int lx = Math.max(40, cx - sideSpread - rng.nextInt(70));
 				int rx = Math.min(vw - 40, cx + sideSpread + rng.nextInt(70));
 				int fy = Math.max(45, cy - 55 + rng.nextInt(110));
@@ -362,9 +480,10 @@ public class VarrockHeraldOverlay extends Overlay
 			: tier.getGlow();
 
 		// Subtle screen-edge radial aura for Legendary / Mythic / Pet / Double
-		if (tier.getIntensity() >= 3 || isDouble)
+		// Suppressed in compact Wilderness placement so it never resembles a Wilderness Player Alarm flash
+		if (!compactWildy && (tier.getIntensity() >= 3 || isDouble))
 		{
-			float pulse = (float) ((0.12 + 0.05 * Math.sin(now / 180.0)) * exitAlpha * easeOut);
+			float pulse = (float) ((0.12 + 0.05 * Math.sin(now / 180.0)) * exitAlpha * easeOut * dismissAlpha * hoverAlpha);
 			if (pulse > 0.01f)
 			{
 				Composite prev = g2.getComposite();
@@ -386,17 +505,24 @@ public class VarrockHeraldOverlay extends Overlay
 		Composite savedComp = g2.getComposite();
 
 		double finalTilt = -0.012;
-		double animScale = userScale;
+		double animScale = effectiveScale;
 		double angle = finalTilt;
 		double slideY = 0.0;
 		float enterAlpha = 1.0f;
 
 		if (enterT < 1.0)
 		{
-			if (!config.spinEntrance())
+			if (compactWildy)
+			{
+				// Fast, tight bottom-left slide-in with zero screen-sweeping spin
+				slideY = 16.0 * (1.0 - easeOut);
+				animScale = (0.90 + 0.10 * easeOut) * effectiveScale;
+				enterAlpha = (float) Math.min(1.0, 0.20 + 0.80 * easeOut);
+			}
+			else if (!config.spinEntrance())
 			{
 				slideY = -18.0 * (1.0 - easeOut);
-				animScale = (0.86 + 0.14 * easeOut) * userScale;
+				animScale = (0.86 + 0.14 * easeOut) * effectiveScale;
 				enterAlpha = (float) Math.min(1.0, 0.20 + 0.80 * easeOut);
 			}
 			else if (isDouble || tier == DropTier.MYTHIC)
@@ -406,14 +532,14 @@ public class VarrockHeraldOverlay extends Overlay
 				{
 					double t1 = enterT / 0.72;
 					double e1 = 1.0 - Math.pow(1.0 - t1, 3.0);
-					animScale = (0.12 + 1.02 * e1) * userScale;
+					animScale = (0.12 + 1.02 * e1) * effectiveScale;
 					angle = (1.0 - e1) * Math.PI * 5.0 + finalTilt;
 				}
 				else
 				{
 					double t2 = (enterT - 0.72) / 0.28;
 					double e2 = t2 * t2;
-					animScale = (1.14 - 0.14 * e2) * userScale;
+					animScale = (1.14 - 0.14 * e2) * effectiveScale;
 					angle = finalTilt;
 				}
 			}
@@ -421,50 +547,54 @@ public class VarrockHeraldOverlay extends Overlay
 			{
 				// Pet / Rare: graceful royal letter descent with gentle pendulum sway (no frantic spin)
 				slideY = -72.0 * (1.0 - easeOut);
-				animScale = (0.86 + 0.14 * easeOut) * userScale;
+				animScale = (0.86 + 0.14 * easeOut) * effectiveScale;
 				angle = finalTilt + Math.sin(enterT * Math.PI * 1.5) * 0.11 * (1.0 - enterT);
 				enterAlpha = (float) Math.min(1.0, 0.15 + 0.85 * easeOut);
 			}
 			else if (tier == DropTier.LEGENDARY)
 			{
 				// Legendary: classic 2-rotation EXTRA! broadsheet spin
-				animScale = (0.10 + 0.90 * easeOut) * userScale;
+				animScale = (0.10 + 0.90 * easeOut) * effectiveScale;
 				angle = (1.0 - easeOut) * Math.PI * 4.0 + finalTilt;
 			}
 			else if (tier == DropTier.EPIC)
 			{
 				// Epic: brisk single-rotation newsboy flick
 				slideY = -22.0 * (1.0 - easeOut);
-				animScale = (0.38 + 0.62 * easeOut) * userScale;
+				animScale = (0.38 + 0.62 * easeOut) * effectiveScale;
 				angle = (1.0 - easeOut) * Math.PI * 2.0 + finalTilt;
 			}
 			else
 			{
 				// Rare: crisp, calm morning-paper slide-down (no spin, no shake)
 				slideY = -54.0 * (1.0 - easeOut);
-				animScale = (0.94 + 0.06 * easeOut) * userScale;
+				animScale = (0.94 + 0.06 * easeOut) * effectiveScale;
 				enterAlpha = (float) Math.min(1.0, 0.25 + 0.75 * easeOut);
 			}
 		}
 
-		g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, exitAlpha * enterAlpha));
+		float combinedAlpha = Math.max(0.0f, Math.min(1.0f, exitAlpha * enterAlpha * dismissAlpha * hoverAlpha));
+		g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, combinedAlpha));
 
-		// Impact & stamp slam jolts (scaled by tier!)
+		// Impact & stamp slam jolts (scaled by tier; disabled in compact Wilderness placement or mid-dismiss)
 		double jx = 0.0;
 		double jy = 0.0;
-		if ((isDouble || tier == DropTier.MYTHIC) && config.spinEntrance()
-			&& elapsed >= landMs && elapsed < landMs + 140L)
+		if (!compactWildy && !dismissing)
 		{
-			double mag = (1.0 - (elapsed - landMs) / 140.0) * 3.5;
-			jx += (rng.nextDouble() - 0.5) * mag;
-			jy += (rng.nextDouble() - 0.5) * mag;
-		}
-		if (hasWaxSeal && config.enableWaxSeal() && elapsed >= stampMs && elapsed < stampMs + 160L)
-		{
-			double joltStrength = stampJoltFor(tier, isDouble);
-			double mag = (1.0 - (elapsed - stampMs) / 160.0) * joltStrength;
-			jx += (rng.nextDouble() - 0.5) * mag;
-			jy += (rng.nextDouble() - 0.5) * mag;
+			if ((isDouble || tier == DropTier.MYTHIC) && config.spinEntrance()
+				&& elapsed >= landMs && elapsed < landMs + 140L)
+			{
+				double mag = (1.0 - (elapsed - landMs) / 140.0) * 3.5;
+				jx += (rng.nextDouble() - 0.5) * mag;
+				jy += (rng.nextDouble() - 0.5) * mag;
+			}
+			if (hasWaxSeal && config.enableWaxSeal() && elapsed >= stampMs && elapsed < stampMs + 160L)
+			{
+				double joltStrength = stampJoltFor(tier, isDouble);
+				double mag = (1.0 - (elapsed - stampMs) / 160.0) * joltStrength;
+				jx += (rng.nextDouble() - 0.5) * mag;
+				jy += (rng.nextDouble() - 0.5) * mag;
+			}
 		}
 
 		g2.translate(cx + jx, cy + slideY + jy);
@@ -475,7 +605,7 @@ public class VarrockHeraldOverlay extends Overlay
 		int oy = -ph / 2;
 
 		// Expanding golden press-slam shockwave ring for Mythic / Double!
-		if ((isDouble || tier == DropTier.MYTHIC) && elapsed >= landMs && elapsed < landMs + 340L)
+		if (!compactWildy && (isDouble || tier == DropTier.MYTHIC) && elapsed >= landMs && elapsed < landMs + 340L)
 		{
 			double rt = (elapsed - landMs) / 340.0;
 			int expand = (int) Math.round(rt * 28.0);
@@ -709,13 +839,141 @@ public class VarrockHeraldOverlay extends Overlay
 			g2.setTransform(beforeTag);
 		}
 
-		// Restore transform before drawing optional queue pill underneath
+		// Restore transform before drawing optional queue pill underneath (or above in bottom-left placements)
 		g2.setTransform(savedTx);
 		g2.setComposite(savedComp);
 
-		if (queuedCount > 0 && nextQueued != null)
+		if (!dismissing && queuedCount > 0 && nextQueued != null)
 		{
-			drawQueuePill(g2, cx, (int) (cy + (ph * userScale) / 2.0 + 16), queuedCount, nextQueued, progress);
+			float pillAlpha = Math.max(0.0f, Math.min(1.0f, exitAlpha * hoverAlpha));
+			if (pillAlpha > 0.02f)
+			{
+				g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, pillAlpha));
+				int pillY = layout.queueAbove
+					? Math.max(6, (int) (cy - (ph * effectiveScale) / 2.0 - 26))
+					: (int) (cy + (ph * effectiveScale) / 2.0 + 16);
+				drawQueuePill(g2, cx, pillY, queuedCount, nextQueued, progress);
+				g2.setComposite(savedComp);
+			}
+		}
+	}
+
+	private Rectangle getVisibleWidgetBounds(int componentId)
+	{
+		try
+		{
+			Widget w = client.getWidget(componentId);
+			if (w == null || w.isHidden())
+			{
+				return null;
+			}
+			Rectangle bounds = w.getBounds();
+			if (bounds == null || bounds.width <= 0 || bounds.height <= 0)
+			{
+				return null;
+			}
+			return bounds;
+		}
+		catch (Exception ex)
+		{
+			return null;
+		}
+	}
+
+	static LayoutBox computeLayout(
+		Placement placement,
+		int pw,
+		int ph,
+		double userScale,
+		int topOffsetPx,
+		int vw,
+		int vh,
+		int cw,
+		int ch,
+		Rectangle chatAreaBounds,
+		Rectangle chatControlsBounds
+	)
+	{
+		if (placement == null || placement == Placement.TOP_CENTER)
+		{
+			int cx = vw / 2;
+			int cy = topOffsetPx + (int) Math.round((ph * userScale) / 2.0);
+			return new LayoutBox(cx, cy, userScale, false, false);
+		}
+
+		boolean hasChatArea = chatAreaBounds != null && chatAreaBounds.width > 100 && chatAreaBounds.height > 40;
+		boolean hasControls = chatControlsBounds != null && chatControlsBounds.width > 100 && chatControlsBounds.height > 8;
+
+		if (placement == Placement.OVER_CHATBOX && hasChatArea)
+		{
+			double maxWScale = (chatAreaBounds.width - 12.0) / pw;
+			double maxHScale = (chatAreaBounds.height + 16.0) / ph;
+			double scale = Math.max(0.55, Math.min(userScale, Math.min(maxWScale, maxHScale)));
+			int halfW = (int) Math.ceil((pw * scale) / 2.0);
+			int halfH = (int) Math.ceil((ph * scale) / 2.0);
+			int cx = clampInt(chatAreaBounds.x + chatAreaBounds.width / 2, halfW + 6, Math.max(halfW + 6, cw - halfW - 6));
+			int cy = clampInt(chatAreaBounds.y + chatAreaBounds.height / 2, halfH + 6, Math.max(halfH + 6, ch - halfH - 6));
+			return new LayoutBox(cx, cy, scale, true, true);
+		}
+
+		// ABOVE_CHATBOX (and fallback when chatbox is collapsed in Resizable Modern)
+		int anchorLeft;
+		int anchorTop;
+		int anchorWidth;
+		if (hasChatArea)
+		{
+			anchorLeft = chatAreaBounds.x;
+			anchorTop = chatAreaBounds.y;
+			anchorWidth = chatAreaBounds.width;
+		}
+		else if (hasControls)
+		{
+			anchorLeft = chatControlsBounds.x;
+			anchorTop = chatControlsBounds.y;
+			anchorWidth = chatControlsBounds.width;
+		}
+		else
+		{
+			anchorLeft = 0;
+			anchorTop = Math.max(0, ch - 165);
+			anchorWidth = Math.min(519, cw);
+		}
+
+		double maxCompactScale = ch <= 540 ? 0.72 : 0.80;
+		double availW = Math.max(240.0, Math.min(cw - 16.0, Math.max(anchorWidth, 420.0)));
+		double availH = Math.max(125.0, anchorTop - 16.0);
+		double fitScale = Math.min(availW / pw, availH / ph);
+		double scale = Math.max(0.55, Math.min(Math.min(userScale, maxCompactScale), fitScale));
+
+		int halfW = (int) Math.ceil((pw * scale) / 2.0);
+		int halfH = (int) Math.ceil((ph * scale) / 2.0);
+		int targetCx = anchorLeft + 10 + halfW;
+		int targetCy = anchorTop - 10 - halfH;
+		int cx = clampInt(targetCx, halfW + 6, Math.max(halfW + 6, cw - halfW - 6));
+		int cy = clampInt(targetCy, halfH + 6, Math.max(halfH + 6, ch - halfH - 6));
+		return new LayoutBox(cx, cy, scale, true, true);
+	}
+
+	private static int clampInt(int value, int min, int max)
+	{
+		return Math.max(min, Math.min(max, value));
+	}
+
+	static final class LayoutBox
+	{
+		final int cx;
+		final int cy;
+		final double scale;
+		final boolean queueAbove;
+		final boolean compactWilderness;
+
+		LayoutBox(int cx, int cy, double scale, boolean queueAbove, boolean compactWilderness)
+		{
+			this.cx = cx;
+			this.cy = cy;
+			this.scale = scale;
+			this.queueAbove = queueAbove;
+			this.compactWilderness = compactWilderness;
 		}
 	}
 
@@ -1525,17 +1783,20 @@ public class VarrockHeraldOverlay extends Overlay
 		final long startMs;
 		final long durationMs;
 		final boolean allowScreenshot;
+		final Placement placement;
+		volatile long dismissStartMs;
 		boolean landedDone;
 		boolean stampDone;
 		boolean screenshotDone;
 		int lastFireworkWave = -1;
 
-		ActivePress(HeraldEdition edition, long startMs, long durationMs, boolean allowScreenshot)
+		ActivePress(HeraldEdition edition, long startMs, long durationMs, boolean allowScreenshot, Placement placement)
 		{
 			this.edition = edition;
 			this.startMs = startMs;
 			this.durationMs = durationMs;
 			this.allowScreenshot = allowScreenshot;
+			this.placement = placement != null ? placement : Placement.TOP_CENTER;
 		}
 	}
 

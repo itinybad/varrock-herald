@@ -23,12 +23,15 @@ import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
 import net.runelite.api.Client;
 import net.runelite.api.GameState;
+import net.runelite.api.Hitsplat;
+import net.runelite.api.HitsplatID;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.Player;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.CommandExecuted;
 import net.runelite.api.events.GameTick;
+import net.runelite.api.events.HitsplatApplied;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.gameval.VarbitID;
@@ -107,6 +110,8 @@ public class VarrockHeraldPlugin extends Plugin
 	private static final String ORIGIN_NPC_LOOT = "NPC";
 	private static final String ORIGIN_SERVER_NPC_LOOT = "SERVER_NPC";
 	private static final long BOSS_SOURCE_TTL_MS = 10_000L;
+	private static final long SAFE_EXIT_DELAY_MS = 1200L;
+	private static final int MAX_DEFERRED_WILDERNESS_EDITIONS = 15;
 
 	// Iconic OSRS Item IDs & cheeky placeholder RSN for one-click live preview buttons
 	private static final String PREVIEW_PLAYER_NAME = "Anyone But You";
@@ -172,6 +177,8 @@ public class VarrockHeraldPlugin extends Plugin
 	private final Map<String, Long> recentNewClogItems = new HashMap<>();
 	private final Map<String, Long> celebratedClogItems = new HashMap<>();
 	private final Map<String, DedupEntry> dedupLootKeys = new HashMap<>();
+	private final List<HeraldEdition> deferredWildernessEditions = new ArrayList<>();
+	private long safeExitDetectedMs = 0L;
 	private String lastKnownBossSource = "Gielinor";
 	private long lastBossSourceMs = 0L;
 	private long lastLootOrKcMs = 0L;
@@ -264,6 +271,8 @@ public class VarrockHeraldPlugin extends Plugin
 				recentNewClogItems.clear();
 				celebratedClogItems.clear();
 				dedupLootKeys.clear();
+				deferredWildernessEditions.clear();
+				safeExitDetectedMs = 0L;
 			}
 		});
 	}
@@ -277,6 +286,11 @@ public class VarrockHeraldPlugin extends Plugin
 	@Subscribe
 	public void onRuneScapeProfileChanged(RuneScapeProfileChanged event)
 	{
+		clientThread.invokeLater(() ->
+		{
+			deferredWildernessEditions.clear();
+			safeExitDetectedMs = 0L;
+		});
 		reloadProfileStores();
 	}
 
@@ -496,6 +510,17 @@ public class VarrockHeraldPlugin extends Plugin
 			return;
 		}
 
+		if (isInWilderness())
+		{
+			VarrockHeraldConfig.WildernessMode mode = config.wildernessMode();
+			if (mode == VarrockHeraldConfig.WildernessMode.DELAY_UNTIL_SAFE
+				|| mode == VarrockHeraldConfig.WildernessMode.ARCHIVE_ONLY)
+			{
+				restoreNativePopupIfHidden();
+				return;
+			}
+		}
+
 		String title = client.getVarcStrValue(VarClientID.NOTIFICATION_TITLE);
 		if (!COLLECTION_LOG_NOTIFICATION_TITLE.equalsIgnoreCase(title))
 		{
@@ -541,6 +566,52 @@ public class VarrockHeraldPlugin extends Plugin
 		dedupLootKeys.entrySet().removeIf(e -> now - e.getValue().timestampMs > 5000L);
 		recentNewClogItems.entrySet().removeIf(e -> now - e.getValue() > 10_000L);
 		celebratedClogItems.entrySet().removeIf(e -> now - e.getValue() > 12_000L);
+
+		// Deliver held Wilderness editions once the player is safely outside the Wilderness
+		if (!deferredWildernessEditions.isEmpty() && client.getGameState() == GameState.LOGGED_IN)
+		{
+			if (isInWilderness())
+			{
+				safeExitDetectedMs = 0L;
+			}
+			else if (safeExitDetectedMs == 0L)
+			{
+				safeExitDetectedMs = now;
+			}
+			else if (now - safeExitDetectedMs >= SAFE_EXIT_DELAY_MS)
+			{
+				List<HeraldEdition> toDeliver = new ArrayList<>(deferredWildernessEditions);
+				deferredWildernessEditions.clear();
+				safeExitDetectedMs = 0L;
+				for (HeraldEdition held : toDeliver)
+				{
+					overlay.enqueue(held, false, true, VarrockHeraldOverlay.Placement.TOP_CENTER);
+				}
+			}
+		}
+		else
+		{
+			safeExitDetectedMs = 0L;
+		}
+	}
+
+	@Subscribe
+	public void onHitsplatApplied(HitsplatApplied event)
+	{
+		if (!config.dismissOnDamage() || !overlay.hasActivePress())
+		{
+			return;
+		}
+		Player local = client.getLocalPlayer();
+		if (local == null || event.getActor() != local)
+		{
+			return;
+		}
+		Hitsplat hitsplat = event.getHitsplat();
+		if (hitsplat != null && isDamageHitsplat(hitsplat.getHitsplatType(), hitsplat.getAmount()))
+		{
+			overlay.dismissAllSmoothly();
+		}
 	}
 
 	@Subscribe
@@ -872,11 +943,33 @@ public class VarrockHeraldPlugin extends Plugin
 			p.rebuildArchiveTab();
 		}
 
-		overlay.enqueue(edition, false, true);
+		boolean wildy = isInWilderness();
+		VarrockHeraldConfig.WildernessMode wildyMode = config.wildernessMode();
+		String chatSuffix = "";
+
+		if (wildy && wildyMode == VarrockHeraldConfig.WildernessMode.ARCHIVE_ONLY)
+		{
+			chatSuffix = " [Archived - Wilderness]";
+		}
+		else if (wildy && wildyMode == VarrockHeraldConfig.WildernessMode.DELAY_UNTIL_SAFE)
+		{
+			while (deferredWildernessEditions.size() >= MAX_DEFERRED_WILDERNESS_EDITIONS)
+			{
+				deferredWildernessEditions.remove(0);
+			}
+			deferredWildernessEditions.add(edition);
+			safeExitDetectedMs = 0L;
+			chatSuffix = " [Held until safe]";
+		}
+		else
+		{
+			VarrockHeraldOverlay.Placement placement = resolveOverlayPlacement(wildy, wildyMode);
+			overlay.enqueue(edition, false, true, placement);
+		}
 
 		if (config.localChatAnnouncement())
 		{
-			sendLocalChatAnnouncement(edition);
+			sendLocalChatAnnouncement(edition, chatSuffix);
 		}
 	}
 
@@ -912,10 +1005,10 @@ public class VarrockHeraldPlugin extends Plugin
 				Collections.singletonList(sample)
 			);
 			attachLocalPortrait(edition);
-			overlay.enqueue(edition, true, false);
+			overlay.enqueue(edition, true, false, resolveOverlayPlacement(isInWilderness(), config.wildernessMode()));
 			if (config.localChatAnnouncement())
 			{
-				sendLocalChatAnnouncement(edition);
+				sendLocalChatAnnouncement(edition, "");
 			}
 		});
 	}
@@ -949,10 +1042,10 @@ public class VarrockHeraldPlugin extends Plugin
 				pair
 			);
 			attachLocalPortrait(edition);
-			overlay.enqueue(edition, true, false);
+			overlay.enqueue(edition, true, false, resolveOverlayPlacement(isInWilderness(), config.wildernessMode()));
 			if (config.localChatAnnouncement())
 			{
-				sendLocalChatAnnouncement(edition);
+				sendLocalChatAnnouncement(edition, "");
 			}
 		});
 	}
@@ -973,7 +1066,7 @@ public class VarrockHeraldPlugin extends Plugin
 			{
 				attachLocalPortrait(edition);
 			}
-			overlay.enqueue(edition, true, false);
+			overlay.enqueue(edition, true, false, resolveOverlayPlacement(isInWilderness(), config.wildernessMode()));
 		});
 	}
 
@@ -1109,7 +1202,7 @@ public class VarrockHeraldPlugin extends Plugin
 		}
 	}
 
-	private void sendLocalChatAnnouncement(HeraldEdition edition)
+	private void sendLocalChatAnnouncement(HeraldEdition edition, String suffix)
 	{
 		DropTier tier = edition.getPrimaryTier();
 		HeraldEdition.FeaturedDrop lead = edition.getDrops().get(0);
@@ -1128,16 +1221,72 @@ public class VarrockHeraldPlugin extends Plugin
 		String valText = HeraldEdition.formatCombinedDisplay(edition);
 		String kcPart = edition.getKillCount() > 0 ? String.format(Locale.US, " (KC %,d)", edition.getKillCount()) : "";
 		String clogPart = edition.isNewCollectionLog() ? " [NEW CLOG!]" : "";
+		String extraSuffix = (suffix != null && !suffix.isEmpty()) ? suffix : "";
 
 		String msg = "<col=" + tier.getChatHex() + ">[Varrock Herald #" + edition.getIssueNumber() + "]</col> "
 			+ "EXTRA! " + edition.getPlayerName() + " received "
 			+ "<col=" + tier.getChatHex() + ">" + itemDesc + "</col> (" + valText + ") from "
-			+ edition.getSourceName() + kcPart + clogPart;
+			+ edition.getSourceName() + kcPart + clogPart + extraSuffix;
 
 		chatMessageManager.queue(QueuedMessage.builder()
 			.type(ChatMessageType.CONSOLE)
 			.runeLiteFormattedMessage(msg)
 			.build());
+	}
+
+	private boolean isInWilderness()
+	{
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			return false;
+		}
+		try
+		{
+			return client.getVarbitValue(VarbitID.INSIDE_WILDERNESS) == 1;
+		}
+		catch (Exception ignored)
+		{
+			return false;
+		}
+	}
+
+	static VarrockHeraldOverlay.Placement resolveOverlayPlacement(
+		boolean inWilderness,
+		VarrockHeraldConfig.WildernessMode mode
+	)
+	{
+		if (!inWilderness || mode == null)
+		{
+			return VarrockHeraldOverlay.Placement.TOP_CENTER;
+		}
+		switch (mode)
+		{
+			case ABOVE_CHATBOX:
+				return VarrockHeraldOverlay.Placement.ABOVE_CHATBOX;
+			case OVER_CHATBOX:
+				return VarrockHeraldOverlay.Placement.OVER_CHATBOX;
+			default:
+				return VarrockHeraldOverlay.Placement.TOP_CENTER;
+		}
+	}
+
+	static boolean isDamageHitsplat(int hitsplatType, int amount)
+	{
+		if (amount <= 0)
+		{
+			return false;
+		}
+		switch (hitsplatType)
+		{
+			case HitsplatID.HEAL:
+			case HitsplatID.SANITY_RESTORE:
+			case HitsplatID.BLOCK_ME:
+			case HitsplatID.BLOCK_OTHER:
+			case HitsplatID.DISEASE_BLOCKED:
+				return false;
+			default:
+				return true;
+		}
 	}
 
 	private void recordBossSource(String source)

@@ -40,9 +40,16 @@ public interface VarrockHeraldConfig extends Config
 	String visualsSection = "visuals";
 
 	@ConfigSection(
+		name = "Safety & Wilderness",
+		description = "Avoid blocking your view in the Wilderness or during active combat.",
+		position = 4
+	)
+	String safetySection = "safety";
+
+	@ConfigSection(
 		name = "Audio, Screenshots & Chat",
 		description = "Configure synthesized/custom sounds, silent auto-screenshots, and local chat alerts.",
-		position = 4
+		position = 5
 	)
 	String audioSection = "audio";
 
@@ -409,6 +416,68 @@ public interface VarrockHeraldConfig extends Config
 	default boolean enablePreviewMode()
 	{
 		return false;
+	}
+
+	// ========================
+	// SAFETY & WILDERNESS
+	// ========================
+
+	enum WildernessMode
+	{
+		ABOVE_CHATBOX("Above Chatbox"),
+		OVER_CHATBOX("Over Chatbox"),
+		DELAY_UNTIL_SAFE("Delay Until Safe"),
+		ARCHIVE_ONLY("Archive Only (No Popup)"),
+		NORMAL("Normal (Top Center)");
+
+		private final String label;
+
+		WildernessMode(String label)
+		{
+			this.label = label;
+		}
+
+		@Override
+		public String toString()
+		{
+			return label;
+		}
+	}
+
+	@ConfigItem(
+		keyName = "wildernessMode",
+		name = "Wilderness Display Mode",
+		description = "How editions behave inside the Wilderness: Above Chatbox (compact, bottom-left above chat), Over Chatbox (fits over the chatbox area so 3D view stays 100% clear), Delay Until Safe (hold popup until you leave the Wilderness), Archive Only, or Normal.",
+		section = safetySection,
+		position = 0
+	)
+	default WildernessMode wildernessMode()
+	{
+		return WildernessMode.ABOVE_CHATBOX;
+	}
+
+	@ConfigItem(
+		keyName = "fadeOnHover",
+		name = "Fade on Mouse Hover",
+		description = "Smoothly fade the newspaper to low opacity whenever your mouse moves over it so you can see and click straight through.",
+		section = safetySection,
+		position = 1
+	)
+	default boolean fadeOnHover()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "dismissOnDamage",
+		name = "Dismiss on Damage",
+		description = "Immediately fade out the active newspaper if you take damage (damage > 0, ignoring heals and 0-damage blocks). Drops remain saved in your Archive.",
+		section = safetySection,
+		position = 2
+	)
+	default boolean dismissOnDamage()
+	{
+		return true;
 	}
 
 	// ========================
