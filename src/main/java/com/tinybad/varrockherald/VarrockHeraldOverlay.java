@@ -504,7 +504,20 @@ public class VarrockHeraldOverlay extends Overlay
 		AffineTransform savedTx = g2.getTransform();
 		Composite savedComp = g2.getComposite();
 
-		double finalTilt = -0.012;
+		// When scaled away from 1:1 (e.g. <100% user scale or Over Chatbox fit), RuneScape's 1px bitmap font
+		// drops strokes under ANTIALIAS_OFF + slight tilt. Switch to crisp antialiased fractional metrics & level
+		// alignment so scaled editions remain sharp and fully legible, while preserving the vintage un-antialiased
+		// tilted print look at native 100% scale.
+		boolean useScaledCrispHints = Math.abs(effectiveScale - 1.0) >= 0.01;
+		if (useScaledCrispHints)
+		{
+			g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+			g2.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
+			g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+			g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+		}
+
+		double finalTilt = useScaledCrispHints ? 0.0 : -0.012;
 		double animScale = effectiveScale;
 		double angle = finalTilt;
 		double slideY = 0.0;
@@ -839,9 +852,16 @@ public class VarrockHeraldOverlay extends Overlay
 			g2.setTransform(beforeTag);
 		}
 
-		// Restore transform before drawing optional queue pill underneath (or above in bottom-left placements)
+		// Restore transform, composite, and default pixel hints before drawing optional 1:1 queue pill
 		g2.setTransform(savedTx);
 		g2.setComposite(savedComp);
+		if (useScaledCrispHints)
+		{
+			g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
+			g2.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_OFF);
+			g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF);
+			g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
+		}
 
 		if (!dismissing && queuedCount > 0 && nextQueued != null)
 		{
@@ -939,11 +959,10 @@ public class VarrockHeraldOverlay extends Overlay
 			anchorWidth = Math.min(519, cw);
 		}
 
-		double maxCompactScale = ch <= 540 ? 0.72 : 0.80;
-		double availW = Math.max(240.0, Math.min(cw - 16.0, Math.max(anchorWidth, 420.0)));
+		double availW = Math.max(240.0, Math.min(cw - 16.0, Math.max(anchorWidth, pw + 16.0)));
 		double availH = Math.max(125.0, anchorTop - 16.0);
 		double fitScale = Math.min(availW / pw, availH / ph);
-		double scale = Math.max(0.55, Math.min(Math.min(userScale, maxCompactScale), fitScale));
+		double scale = Math.max(0.55, Math.min(userScale, fitScale));
 
 		int halfW = (int) Math.ceil((pw * scale) / 2.0);
 		int halfH = (int) Math.ceil((ph * scale) / 2.0);

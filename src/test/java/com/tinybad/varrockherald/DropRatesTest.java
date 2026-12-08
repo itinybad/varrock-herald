@@ -175,6 +175,7 @@ public class DropRatesTest
 		);
 		Assert.assertTrue(above.compactWilderness);
 		Assert.assertTrue(above.queueAbove);
+		Assert.assertEquals("Above Chatbox should preserve 100% native clarity when viewport has room", 1.0, above.scale, 0.001);
 		Assert.assertTrue("Above Chatbox bottom edge should stay above chatbox top (635)", above.cy + (226 * above.scale) / 2.0 <= 630.0);
 		Assert.assertTrue("Above Chatbox should stay on the left side", above.cx < 400);
 
