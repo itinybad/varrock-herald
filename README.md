@@ -20,7 +20,7 @@ Celebrate high-value drops (including duplicate drops), pets, rare untradeables,
   - **Legendary (10M+ GP)**: Special Golden Edition with classic double-spin entrance, foil shimmer, fireworks, and spinning GP coins.
   - **Mythic (100M+ GP)**: Obsidian & royal crimson collector's edition with breathing gold-leaf accents, press-slam shockwave, and full celebration effects.
   - **Pet / Rare Untradeable**: Royal Emerald Gazette with a graceful letter float-in and emerald wax seal.
-  - **Double Edition**: Simultaneous drops from the same kill or chest (within a 350ms batch window) automatically combine into a two-item special front page.
+  - **Double Edition**: Simultaneous high-tier drops from the same kill or chest (within a 350ms batch window, configurable minimum tier — default `Legendary+ / Pet & Relic`) automatically combine into a two-item special front page, without letting lower-tier side loot hijack the headline.
 - **Live 3D Player Portrait**
   - Captures a crisp 2x supersampled cutout of your own OSRS character in configurable per-tier emotes (or your current live pose / custom animation ID & frame), with native OSRS Ironman badges shown for Ironman accounts.
 - **Offline OSRS Wiki Drop Rates & Journalism Copy**
@@ -45,7 +45,7 @@ Celebrate high-value drops (including duplicate drops), pets, rare untradeables,
 
 ## Configuration Highlights
 
-- **Value Thresholds**: Configure GP thresholds for Rare, Epic, Legendary, and Mythic (set any tier to `0` to disable), stack valuation, and High Alch fallback.
+- **Value Thresholds**: Configure GP thresholds for Rare, Epic, Legendary, and Mythic (set any tier to `0` to disable), stack valuation, High Alch fallback, and Double Edition minimum tier (`Legendary+ / Pet & Relic` by default, or `Epic+`, `Mythic`, `Rare+`, `Off`).
 - **Untradeables & Filters**: Toggle pets and built-in rare untradeables, or manage Whitelist / Blacklist via config CSV or the visual `Items & Filters` panel tab.
 - **Portrait Poses**: Pick a preset emote per tier, `Current Model Pose`, or `Custom Anim ID` + frame.
 - **Newspaper Visuals**: Scale, top margin, duration, masthead date/time format (`Date Only`, `Local Date & Time`, `UTC Date & Time`, `Off`), motion toggles, native CLog suppression, and preview tools toggle.

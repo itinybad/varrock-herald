@@ -413,10 +413,7 @@ public class VarrockHeraldPanel extends PluginPanel
 						continue;
 					}
 					itemsListContainer.add(buildFilterItemRow(entry.getDisplayName(), entry.getItemId(), new Color(0x10, 0xB9, 0x81), "X", () ->
-					{
-						filterStore.removeWhitelist(entry.getDisplayName());
-						rebuildItemsTab();
-					}));
+						filterStore.removeWhitelist(entry.getDisplayName())));
 					itemsListContainer.add(Box.createVerticalStrut(3));
 				}
 			}
@@ -438,10 +435,7 @@ public class VarrockHeraldPanel extends PluginPanel
 						continue;
 					}
 					itemsListContainer.add(buildFilterItemRow(entry.getDisplayName(), entry.getItemId(), new Color(0xF4, 0x3F, 0x5E), "X", () ->
-					{
-						filterStore.removeBlacklist(entry.getDisplayName());
-						rebuildItemsTab();
-					}));
+						filterStore.removeBlacklist(entry.getDisplayName())));
 					itemsListContainer.add(Box.createVerticalStrut(3));
 				}
 			}
@@ -591,7 +585,6 @@ public class VarrockHeraldPanel extends PluginPanel
 			{
 				filterStore.addBlacklist(itemId, name);
 			}
-			rebuildItemsTab();
 		});
 		row.add(toggleBtn, BorderLayout.EAST);
 

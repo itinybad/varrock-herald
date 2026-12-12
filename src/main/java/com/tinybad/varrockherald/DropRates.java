@@ -142,7 +142,6 @@ public final class DropRates
 		fallbackItem("smolcano", "1/2,250", 2250);
 		fallbackItem("tiny tempor", "1/8,000", 8000);
 		fallbackItem("abyssal protector", "1/4,000", 4000);
-		fallbackItem("abyssal orphan", "1/2,560", 2560);
 		fallbackItem("tzrek-jad", "1/200", 200);
 		fallbackItem("jal-nib-rek", "1/100", 100);
 		fallbackItem("dragon warhammer", "1/3,000", 3000);

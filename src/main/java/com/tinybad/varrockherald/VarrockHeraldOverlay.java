@@ -15,7 +15,6 @@ import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Shape;
 import java.awt.geom.AffineTransform;
-import java.awt.geom.Ellipse2D;
 import java.awt.geom.Point2D;
 import java.awt.image.BufferedImage;
 import java.time.Instant;
@@ -26,12 +25,11 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.HashMap;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import javax.inject.Inject;
 import javax.inject.Singleton;
@@ -81,13 +79,11 @@ public class VarrockHeraldOverlay extends Overlay
 
 	private final BufferedImage crimsonSeal;
 	private final BufferedImage emeraldSeal;
-	private final Map<Integer, BufferedImage> modIconCache = new HashMap<>();
+	private final Map<Integer, BufferedImage> modIconCache = new ConcurrentHashMap<>();
 
 	private final Random rng = new Random();
 	private final Deque<QueuedEdition> queue = new ArrayDeque<>();
-	private final List<FireworkParticle> fireworks = new ArrayList<>();
-	private final List<CoinParticle> coins = new ArrayList<>();
-	private final List<WaxParticle> waxPuffs = new ArrayList<>();
+	private final HeraldParticleSystem particles = new HeraldParticleSystem();
 
 	private ActivePress active;
 	private volatile Consumer<HeraldEdition> screenshotCallback;
@@ -236,9 +232,7 @@ public class VarrockHeraldOverlay extends Overlay
 		if (clearParticlesRequested)
 		{
 			clearParticlesRequested = false;
-			fireworks.clear();
-			coins.clear();
-			waxPuffs.clear();
+			particles.clear();
 		}
 		long nowNanos = System.nanoTime();
 		float dt = lastFrameNanos == 0L ? 0.016f : Math.min(0.05f, (nowNanos - lastFrameNanos) / 1_000_000_000.0f);
@@ -256,7 +250,7 @@ public class VarrockHeraldOverlay extends Overlay
 			nextQueued = peek != null ? peek.edition : null;
 		}
 
-		if (current == null && fireworks.isEmpty() && coins.isEmpty() && waxPuffs.isEmpty())
+		if (current == null && particles.isEmpty())
 		{
 			hoverAlpha = 1.0f;
 			return null;
@@ -287,7 +281,7 @@ public class VarrockHeraldOverlay extends Overlay
 			g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
 			g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
 
-			updateAndDrawFireworks(g2, step);
+			particles.updateAndDrawFireworks(g2, step);
 
 			if (current != null)
 			{
@@ -298,8 +292,8 @@ public class VarrockHeraldOverlay extends Overlay
 				hoverAlpha = 1.0f;
 			}
 
-			updateAndDrawCoins(g2, step, Math.max(vh, ch));
-			updateAndDrawWaxPuffs(g2, step);
+			particles.updateAndDrawCoins(g2, step, Math.max(vh, ch));
+			particles.updateAndDrawWaxPuffs(g2, step);
 		}
 		finally
 		{
@@ -372,24 +366,120 @@ public class VarrockHeraldOverlay extends Overlay
 			chatControlsBounds = getVisibleWidgetBounds(InterfaceID.Chatbox.CONTROLS);
 		}
 		LayoutBox layout = computeLayout(
-			press.placement,
-			pw,
-			ph,
-			userScale,
-			config.topOffsetPx(),
-			vw,
-			vh,
-			cw,
-			ch,
-			chatAreaBounds,
-			chatControlsBounds
+			press.placement, pw, ph, userScale, config.topOffsetPx(), vw, vh, cw, ch, chatAreaBounds, chatControlsBounds
 		);
-		double effectiveScale = layout.scale;
-		int cx = layout.cx;
-		int cy = layout.cy;
-		boolean compactWildy = layout.compactWilderness;
+		PressVisualProfile profile = PressVisualProfile.resolve(tier, isDouble, layout.compactWilderness, crimsonSeal, emeraldSeal);
 
-		// Smoothly fade on mouse hover so players can see and click straight through without blocking clicks
+		updateHoverAlpha(layout.cx, layout.cy, pw, ph, layout.scale, dt);
+
+		double progress = Math.min(1.0, (double) elapsed / totalMs);
+		float exitAlpha = progress > 0.87 ? (float) Math.max(0.0, 1.0 - (progress - 0.87) / 0.13) : 1.0f;
+		double enterT = Math.min(1.0, (double) elapsed / profile.landMs);
+		double easeOut = 1.0 - Math.pow(1.0 - enterT, 3.0);
+
+		triggerPressEvents(press, profile, layout, pw, ph, vw, elapsed, dismissing);
+
+		Color liveGlow = profile.prismaticGlow ? breathingGoldLeaf(now) : tier.getGlow();
+		if (profile.screenAura)
+		{
+			drawScreenEdgeAura(g2, vw, vh, liveGlow, now, (float) (exitAlpha * easeOut * dismissAlpha * hoverAlpha));
+		}
+
+		AffineTransform savedTx = g2.getTransform();
+		Composite savedComp = g2.getComposite();
+
+		// When scaled away from 1:1 (e.g. <100% user scale or Over Chatbox fit), RuneScape's 1px bitmap font
+		// drops strokes under ANTIALIAS_OFF + slight tilt. Switch to crisp antialiased fractional metrics & level
+		// alignment so scaled editions remain sharp and fully legible, while preserving the vintage un-antialiased
+		// tilted print look at native 100% scale.
+		boolean useScaledCrispHints = Math.abs(layout.scale - 1.0) >= 0.01;
+		if (useScaledCrispHints)
+		{
+			setScaledCrispHints(g2, true);
+		}
+
+		double finalTilt = useScaledCrispHints ? 0.0 : -0.012;
+		EntranceTransform tx = computeEntranceTransform(profile, elapsed, enterT, easeOut, layout.scale, finalTilt, dismissing);
+
+		float combinedAlpha = Math.max(0.0f, Math.min(1.0f, exitAlpha * tx.enterAlpha * dismissAlpha * hoverAlpha));
+		g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, combinedAlpha));
+		g2.translate(layout.cx + tx.jx, layout.cy + tx.slideY + tx.jy);
+		g2.rotate(tx.angle);
+		g2.scale(tx.animScale, tx.animScale);
+
+		int ox = -pw / 2;
+		int oy = -ph / 2;
+
+		drawPaperChrome(g2, tier, profile, liveGlow, ox, oy, pw, ph, elapsed, now);
+
+		Font fMasthead = FontManager.getRunescapeBoldFont().deriveFont(Font.BOLD, 22f);
+		Font fHeadline = FontManager.getRunescapeBoldFont().deriveFont(Font.BOLD, 15f);
+		Font fBold = FontManager.getRunescapeBoldFont();
+		Font fRegular = FontManager.getRunescapeFont();
+		Font fSmall = FontManager.getRunescapeSmallFont();
+
+		int bodyY = drawMastheadAndHeadline(g2, edition, tier, profile, liveGlow, ox, oy, pw, fMasthead, fHeadline, fSmall);
+		int bodyH = (oy + ph - 22) - bodyY;
+
+		if (isDouble)
+		{
+			renderDoubleBody(g2, edition, tier, ox, pw, bodyY, bodyH, now, fBold, fRegular, fSmall);
+		}
+		else
+		{
+			renderSingleBody(g2, edition, tier, ox, pw, bodyY, bodyH, now, fBold, fRegular, fSmall);
+		}
+
+		// Bottom ticker bar (safe max-width keeps ticker cleanly away from bottom-right wax seal)
+		int footY = oy + ph - 17;
+		g2.setColor(tier.isDarkEdition() ? new Color(255, 240, 200, 30) : new Color(30, 22, 12, 30));
+		g2.fillRect(ox + 10, footY - 3, pw - 20, 13);
+		g2.setFont(fSmall);
+		g2.setColor(tier.getInkMuted());
+		drawCenteredString(g2, ellipsize(g2, edition.getTickerText(), pw - 108), 0, footY + 7);
+
+		drawSealOrStamp(g2, profile, ox, oy, pw, ph, elapsed, fSmall);
+
+		// Symmetrical top-left WISH LIST! and top-right NEW CLOG! pinned corner badges
+		if (elapsed >= profile.landMs && (edition.isWishListed() || edition.isNewCollectionLog()))
+		{
+			double badgeT = Math.min(1.0, (elapsed - profile.landMs) / 180.0);
+			double badgeScale = 1.35 - 0.35 * (1.0 - Math.pow(1.0 - badgeT, 3.0));
+			if (edition.isWishListed())
+			{
+				drawCornerBadge(g2, ox + 44, oy - 1, 86, -0.05, new Color(0x1E, 0x3A, 0x8A), "★ WISH LIST!", badgeScale, fSmall);
+			}
+			if (edition.isNewCollectionLog())
+			{
+				drawCornerBadge(g2, ox + pw - 42, oy - 1, 84, 0.05, new Color(0x88, 0x13, 0x37), "★ NEW CLOG!", badgeScale, fSmall);
+			}
+		}
+
+		// Restore transform, composite, and default pixel hints before drawing optional 1:1 queue pill
+		g2.setTransform(savedTx);
+		g2.setComposite(savedComp);
+		if (useScaledCrispHints)
+		{
+			setScaledCrispHints(g2, false);
+		}
+
+		if (!dismissing && queuedCount > 0 && nextQueued != null)
+		{
+			float pillAlpha = Math.max(0.0f, Math.min(1.0f, exitAlpha * hoverAlpha));
+			if (pillAlpha > 0.02f)
+			{
+				g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, pillAlpha));
+				int pillY = layout.queueAbove
+					? Math.max(6, (int) (layout.cy - (ph * layout.scale) / 2.0 - 26))
+					: (int) (layout.cy + (ph * layout.scale) / 2.0 + 16);
+				drawQueuePill(g2, layout.cx, pillY, queuedCount, nextQueued, progress);
+				g2.setComposite(savedComp);
+			}
+		}
+	}
+
+	private void updateHoverAlpha(int cx, int cy, int pw, int ph, double effectiveScale, float dt)
+	{
 		boolean hovered = false;
 		if (config.fadeOnHover())
 		{
@@ -404,47 +494,52 @@ public class VarrockHeraldOverlay extends Overlay
 		float targetHoverAlpha = hovered ? HOVER_MIN_ALPHA : 1.0f;
 		float lerpRate = Math.min(1.0f, Math.max(0.15f, dt * 14.0f));
 		hoverAlpha += (targetHoverAlpha - hoverAlpha) * lerpRate;
+	}
 
-		long landMs = compactWildy ? 260L : landingDurationFor(tier, isDouble);
-		long stampMs = compactWildy ? 560L : stampDelayFor(tier, isDouble);
-		boolean hasWaxSeal = isDouble || tier != DropTier.RARE;
+	private void triggerPressEvents(
+		ActivePress press,
+		PressVisualProfile profile,
+		LayoutBox layout,
+		int pw,
+		int ph,
+		int vw,
+		long elapsed,
+		boolean dismissing
+	)
+	{
+		if (dismissing)
+		{
+			return;
+		}
+		HeraldEdition edition = press.edition;
+		DropTier tier = edition.getPrimaryTier();
 
-		double progress = Math.min(1.0, (double) elapsed / totalMs);
-		float exitAlpha = progress > 0.87 ? (float) Math.max(0.0, 1.0 - (progress - 0.87) / 0.13) : 1.0f;
-
-		double enterT = Math.min(1.0, (double) elapsed / landMs);
-		double easeOut = 1.0 - Math.pow(1.0 - enterT, 3.0);
-
-		// Landing particle bursts (suppressed in compact Wilderness placement or while dismissing)
-		if (!dismissing && elapsed >= landMs && !press.landedDone)
+		if (elapsed >= profile.landMs && !press.landedDone)
 		{
 			press.landedDone = true;
-			if (!compactWildy && config.enableCoinRain() && (tier.getCoinCount() > 0 || isDouble))
+			if (config.enableCoinRain() && profile.coinCount > 0)
 			{
-				spawnCoins(cx, cy, isDouble ? 56 : tier.getCoinCount());
+				particles.spawnCoins(layout.cx, layout.cy, profile.coinCount, layout.scale);
 			}
 		}
 
-		// Delayed wax seal SLAM (Epic+, Pet & Double only; Rare uses a quiet printed rubber ink stamp)
-		if (!dismissing && hasWaxSeal && config.enableWaxSeal() && elapsed >= stampMs && !press.stampDone)
+		if (profile.hasWaxSeal && config.enableWaxSeal() && elapsed >= profile.stampMs && !press.stampDone)
 		{
 			press.stampDone = true;
 			soundPlayer.playWaxStamp();
-			if (!compactWildy)
+			if (!profile.compactWilderness)
 			{
-				Color puffCol = (tier.isEmeraldSeal() && !isDouble) ? new Color(0x10, 0xB9, 0x81) : new Color(0xDC, 0x26, 0x26);
-				int puffX = (int) (cx + ((pw / 2.0) - 24) * effectiveScale);
-				int puffY = (int) (cy + ((ph / 2.0) - 26) * effectiveScale);
-				spawnWaxPuff(puffX, puffY, puffCol);
-				if (isDouble || tier == DropTier.MYTHIC)
+				int puffX = (int) (layout.cx + ((pw / 2.0) - 26) * layout.scale);
+				int puffY = (int) (layout.cy + ((ph / 2.0) - 28) * layout.scale);
+				particles.spawnWaxPuff(puffX, puffY, profile.waxPuffColor);
+				if (profile.goldWaxPuff)
 				{
-					spawnWaxPuff(puffX, puffY, new Color(0xFB, 0xBF, 0x24));
+					particles.spawnWaxPuff(puffX, puffY, new Color(0xFB, 0xBF, 0x24));
 				}
 			}
 		}
 
-		// Silent peak-moment auto-screenshot (real drops only, never previews, archive replays, or mid-dismiss!)
-		if (!dismissing && press.allowScreenshot && elapsed >= SCREENSHOT_MS && !press.screenshotDone)
+		if (press.allowScreenshot && elapsed >= SCREENSHOT_MS && !press.screenshotDone)
 		{
 			press.screenshotDone = true;
 			Consumer<HeraldEdition> cb = screenshotCallback;
@@ -454,70 +549,78 @@ public class VarrockHeraldOverlay extends Overlay
 			}
 		}
 
-		// Flanking OSRS 99-style fireworks (disabled in compact Wilderness placement to keep sightlines clear)
-		int fwTotal = (!dismissing && !compactWildy && config.enableFireworks()) ? (isDouble ? 6 : tier.getFireworkWaves()) : 0;
-		if (fwTotal > 0 && elapsed > landMs)
+		int fwTotal = config.enableFireworks() ? profile.fireworkWaves : 0;
+		if (fwTotal > 0 && elapsed > profile.landMs)
 		{
-			int wave = (int) ((elapsed - landMs) / 540L);
+			int wave = (int) ((elapsed - profile.landMs) / 540L);
 			if (wave > press.lastFireworkWave && wave < fwTotal)
 			{
 				press.lastFireworkWave = wave;
-				int sideSpread = Math.max(70, (int) (pw * effectiveScale * 0.52) + 45);
-				int lx = Math.max(40, cx - sideSpread - rng.nextInt(70));
-				int rx = Math.min(vw - 40, cx + sideSpread + rng.nextInt(70));
-				int fy = Math.max(45, cy - 55 + rng.nextInt(110));
-				spawnFirework(lx, fy, tier);
-				if (tier.getIntensity() >= 3 || isDouble)
+				int sideSpread = Math.max(70, (int) (pw * layout.scale * 0.52) + 45);
+				int lx = Math.max(40, layout.cx - sideSpread - rng.nextInt(70));
+				int rx = Math.min(vw - 40, layout.cx + sideSpread + rng.nextInt(70));
+				int fy = Math.max(45, layout.cy - 55 + rng.nextInt(110));
+				particles.spawnFirework(lx, fy, tier);
+				if (profile.dualFireworks)
 				{
 					DropTier rightTier = edition.getDrops().get(edition.getDrops().size() - 1).getTier();
-					spawnFirework(rx, fy + rng.nextInt(50) - 25, rightTier);
+					particles.spawnFirework(rx, fy + rng.nextInt(50) - 25, rightTier);
 				}
 			}
 		}
+	}
 
-		Color liveGlow = (tier.isPrismatic() || isDouble)
-			? breathingGoldLeaf(now)
-			: tier.getGlow();
-
-		// Subtle screen-edge radial aura for Legendary / Mythic / Pet / Double
-		// Suppressed in compact Wilderness placement so it never resembles a Wilderness Player Alarm flash
-		if (!compactWildy && (tier.getIntensity() >= 3 || isDouble))
+	private static void drawScreenEdgeAura(Graphics2D g2, int vw, int vh, Color liveGlow, long now, float alphaFactor)
+	{
+		float pulse = (float) ((0.12 + 0.05 * Math.sin(now / 180.0)) * alphaFactor);
+		if (pulse <= 0.01f)
 		{
-			float pulse = (float) ((0.12 + 0.05 * Math.sin(now / 180.0)) * exitAlpha * easeOut * dismissAlpha * hoverAlpha);
-			if (pulse > 0.01f)
-			{
-				Composite prev = g2.getComposite();
-				g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, pulse));
-				float radius = Math.max(220f, vw * 0.62f);
-				RadialGradientPaint aura = new RadialGradientPaint(
-					new Point2D.Float(vw / 2f, vh / 2f),
-					radius,
-					new float[]{0.45f, 1.0f},
-					new Color[]{new Color(0, 0, 0, 0), liveGlow}
-				);
-				g2.setPaint(aura);
-				g2.fillRect(0, 0, vw, vh);
-				g2.setComposite(prev);
-			}
+			return;
 		}
+		Composite prev = g2.getComposite();
+		g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, pulse));
+		float radius = Math.max(220f, vw * 0.62f);
+		RadialGradientPaint aura = new RadialGradientPaint(
+			new Point2D.Float(vw / 2f, vh / 2f),
+			radius,
+			new float[]{0.45f, 1.0f},
+			new Color[]{new Color(0, 0, 0, 0), liveGlow}
+		);
+		g2.setPaint(aura);
+		g2.fillRect(0, 0, vw, vh);
+		g2.setComposite(prev);
+	}
 
-		AffineTransform savedTx = g2.getTransform();
-		Composite savedComp = g2.getComposite();
+	private static void setScaledCrispHints(Graphics2D g2, boolean crisp)
+	{
+		g2.setRenderingHint(
+			RenderingHints.KEY_TEXT_ANTIALIASING,
+			crisp ? RenderingHints.VALUE_TEXT_ANTIALIAS_ON : RenderingHints.VALUE_TEXT_ANTIALIAS_OFF
+		);
+		g2.setRenderingHint(
+			RenderingHints.KEY_FRACTIONALMETRICS,
+			crisp ? RenderingHints.VALUE_FRACTIONALMETRICS_ON : RenderingHints.VALUE_FRACTIONALMETRICS_OFF
+		);
+		g2.setRenderingHint(
+			RenderingHints.KEY_ANTIALIASING,
+			crisp ? RenderingHints.VALUE_ANTIALIAS_ON : RenderingHints.VALUE_ANTIALIAS_OFF
+		);
+		g2.setRenderingHint(
+			RenderingHints.KEY_INTERPOLATION,
+			crisp ? RenderingHints.VALUE_INTERPOLATION_BILINEAR : RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR
+		);
+	}
 
-		// When scaled away from 1:1 (e.g. <100% user scale or Over Chatbox fit), RuneScape's 1px bitmap font
-		// drops strokes under ANTIALIAS_OFF + slight tilt. Switch to crisp antialiased fractional metrics & level
-		// alignment so scaled editions remain sharp and fully legible, while preserving the vintage un-antialiased
-		// tilted print look at native 100% scale.
-		boolean useScaledCrispHints = Math.abs(effectiveScale - 1.0) >= 0.01;
-		if (useScaledCrispHints)
-		{
-			g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
-			g2.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_ON);
-			g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-			g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
-		}
-
-		double finalTilt = useScaledCrispHints ? 0.0 : -0.012;
+	private EntranceTransform computeEntranceTransform(
+		PressVisualProfile profile,
+		long elapsed,
+		double enterT,
+		double easeOut,
+		double effectiveScale,
+		double finalTilt,
+		boolean dismissing
+	)
+	{
 		double animScale = effectiveScale;
 		double angle = finalTilt;
 		double slideY = 0.0;
@@ -525,9 +628,8 @@ public class VarrockHeraldOverlay extends Overlay
 
 		if (enterT < 1.0)
 		{
-			if (compactWildy)
+			if (profile.compactWilderness)
 			{
-				// Fast, tight bottom-left slide-in with zero screen-sweeping spin
 				slideY = 16.0 * (1.0 - easeOut);
 				animScale = (0.90 + 0.10 * easeOut) * effectiveScale;
 				enterAlpha = (float) Math.min(1.0, 0.20 + 0.80 * easeOut);
@@ -538,7 +640,7 @@ public class VarrockHeraldOverlay extends Overlay
 				animScale = (0.86 + 0.14 * easeOut) * effectiveScale;
 				enterAlpha = (float) Math.min(1.0, 0.20 + 0.80 * easeOut);
 			}
-			else if (isDouble || tier == DropTier.MYTHIC)
+			else if (profile.heavySlam)
 			{
 				// Mythic / Double: dramatic 2.5-spin rush to 1.14x overshoot, then heavy press SLAM back to 1.0x!
 				if (enterT < 0.72)
@@ -556,7 +658,7 @@ public class VarrockHeraldOverlay extends Overlay
 					angle = finalTilt;
 				}
 			}
-			else if (tier == DropTier.PET_UNTRADEABLE)
+			else if (profile.tier == DropTier.PET_UNTRADEABLE)
 			{
 				// Pet / Rare: graceful royal letter descent with gentle pendulum sway (no frantic spin)
 				slideY = -72.0 * (1.0 - easeOut);
@@ -564,13 +666,13 @@ public class VarrockHeraldOverlay extends Overlay
 				angle = finalTilt + Math.sin(enterT * Math.PI * 1.5) * 0.11 * (1.0 - enterT);
 				enterAlpha = (float) Math.min(1.0, 0.15 + 0.85 * easeOut);
 			}
-			else if (tier == DropTier.LEGENDARY)
+			else if (profile.tier == DropTier.LEGENDARY)
 			{
 				// Legendary: classic 2-rotation EXTRA! broadsheet spin
 				animScale = (0.10 + 0.90 * easeOut) * effectiveScale;
 				angle = (1.0 - easeOut) * Math.PI * 4.0 + finalTilt;
 			}
-			else if (tier == DropTier.EPIC)
+			else if (profile.tier == DropTier.EPIC)
 			{
 				// Epic: brisk single-rotation newsboy flick
 				slideY = -22.0 * (1.0 - easeOut);
@@ -586,41 +688,46 @@ public class VarrockHeraldOverlay extends Overlay
 			}
 		}
 
-		float combinedAlpha = Math.max(0.0f, Math.min(1.0f, exitAlpha * enterAlpha * dismissAlpha * hoverAlpha));
-		g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, combinedAlpha));
-
-		// Impact & stamp slam jolts (scaled by tier; disabled in compact Wilderness placement or mid-dismiss)
 		double jx = 0.0;
 		double jy = 0.0;
-		if (!compactWildy && !dismissing)
+		if (!profile.compactWilderness && !dismissing)
 		{
-			if ((isDouble || tier == DropTier.MYTHIC) && config.spinEntrance()
-				&& elapsed >= landMs && elapsed < landMs + 140L)
+			if (profile.heavySlam && config.spinEntrance()
+				&& elapsed >= profile.landMs && elapsed < profile.landMs + 140L)
 			{
-				double mag = (1.0 - (elapsed - landMs) / 140.0) * 3.5;
+				double mag = (1.0 - (elapsed - profile.landMs) / 140.0) * 3.5;
 				jx += (rng.nextDouble() - 0.5) * mag;
 				jy += (rng.nextDouble() - 0.5) * mag;
 			}
-			if (hasWaxSeal && config.enableWaxSeal() && elapsed >= stampMs && elapsed < stampMs + 160L)
+			if (profile.hasWaxSeal && config.enableWaxSeal()
+				&& elapsed >= profile.stampMs && elapsed < profile.stampMs + 160L)
 			{
-				double joltStrength = stampJoltFor(tier, isDouble);
-				double mag = (1.0 - (elapsed - stampMs) / 160.0) * joltStrength;
+				double mag = (1.0 - (elapsed - profile.stampMs) / 160.0) * profile.stampJolt;
 				jx += (rng.nextDouble() - 0.5) * mag;
 				jy += (rng.nextDouble() - 0.5) * mag;
 			}
 		}
 
-		g2.translate(cx + jx, cy + slideY + jy);
-		g2.rotate(angle);
-		g2.scale(animScale, animScale);
+		return new EntranceTransform(animScale, angle, slideY, enterAlpha, jx, jy);
+	}
 
-		int ox = -pw / 2;
-		int oy = -ph / 2;
-
+	private static void drawPaperChrome(
+		Graphics2D g2,
+		DropTier tier,
+		PressVisualProfile profile,
+		Color liveGlow,
+		int ox,
+		int oy,
+		int pw,
+		int ph,
+		long elapsed,
+		long now
+	)
+	{
 		// Expanding golden press-slam shockwave ring for Mythic / Double!
-		if (!compactWildy && (isDouble || tier == DropTier.MYTHIC) && elapsed >= landMs && elapsed < landMs + 340L)
+		if (!profile.compactWilderness && profile.heavySlam && elapsed >= profile.landMs && elapsed < profile.landMs + 340L)
 		{
-			double rt = (elapsed - landMs) / 340.0;
+			double rt = (elapsed - profile.landMs) / 340.0;
 			int expand = (int) Math.round(rt * 28.0);
 			int ringAlpha = (int) Math.round((1.0 - rt) * 140.0);
 			g2.setColor(new Color(liveGlow.getRed(), liveGlow.getGreen(), liveGlow.getBlue(), Math.max(0, ringAlpha)));
@@ -631,7 +738,7 @@ public class VarrockHeraldOverlay extends Overlay
 		// Soft outer glow/shadow behind paper
 		g2.setColor(new Color(0, 0, 0, 110));
 		g2.fillRect(ox + 9, oy + 9, pw, ph);
-		if (tier.getIntensity() >= 3 || isDouble)
+		if (profile.outerGlow)
 		{
 			g2.setColor(new Color(liveGlow.getRed(), liveGlow.getGreen(), liveGlow.getBlue(), 65));
 			g2.fillRect(ox - 4, oy - 4, pw + 8, ph + 8);
@@ -656,7 +763,7 @@ public class VarrockHeraldOverlay extends Overlay
 		g2.setPaint(new GradientPaint(0, oy, tier.getPaperTop(), 0, oy + ph, tier.getPaperBottom()));
 		g2.fillPolygon(sheet);
 
-		// Subtle archival paper grain (delicate enough to avoid a lined-notebook look)
+		// Subtle archival paper grain
 		g2.setColor(tier.isDarkEdition() ? new Color(255, 224, 150, 6) : new Color(40, 28, 14, 4));
 		for (int gy = oy + 6; gy < oy + ph - 6; gy += 6)
 		{
@@ -675,7 +782,7 @@ public class VarrockHeraldOverlay extends Overlay
 		g2.drawRect(ox + 6, oy + 6, pw - 12, ph - 14);
 
 		// Diagonal metallic foil shimmer sweep for Legendary / Mythic / Pet / Double
-		if (tier.isShimmer() || isDouble)
+		if (profile.shimmer)
 		{
 			Shape prevClip = g2.getClip();
 			g2.clipRect(ox + 4, oy + 4, pw - 8, ph - 10);
@@ -696,27 +803,31 @@ public class VarrockHeraldOverlay extends Overlay
 			g2.fillPolygon(beam);
 			g2.setClip(prevClip);
 		}
+	}
 
-		// Fonts (Authentic OSRS RuneLite pixel fonts!)
-		Font fMasthead = FontManager.getRunescapeBoldFont().deriveFont(Font.BOLD, 22f);
-		Font fHeadline = FontManager.getRunescapeBoldFont().deriveFont(Font.BOLD, 15f);
-		Font fBold = FontManager.getRunescapeBoldFont();
-		Font fRegular = FontManager.getRunescapeFont();
-		Font fSmall = FontManager.getRunescapeSmallFont();
-
+	private int drawMastheadAndHeadline(
+		Graphics2D g2,
+		HeraldEdition edition,
+		DropTier tier,
+		PressVisualProfile profile,
+		Color liveGlow,
+		int ox,
+		int oy,
+		int pw,
+		Font fMasthead,
+		Font fHeadline,
+		Font fSmall
+	)
+	{
 		int yCur = oy + 10;
 
-		// Top EXTRA banner strip (rich jewel-tone banner with champagne-gold foil lettering)
-		if (tier.getEditionBanner() != null || isDouble)
+		if (profile.bannerText != null)
 		{
-			g2.setColor(isDouble ? new Color(0x88, 0x13, 0x37) : (tier.isDarkEdition() ? tier.getAccent() : tier.getBorderColor()));
+			g2.setColor(profile.bannerColor);
 			g2.fillRect(ox + 8, yCur, pw - 16, 15);
 			g2.setColor(new Color(0xFE, 0xF0, 0x8A));
 			g2.setFont(fSmall);
-			String bannerTxt = isDouble
-				? "★ EXTRA! EXTRA! DOUBLE JACKPOT SPECIAL EDITION ★"
-				: tier.getEditionBanner();
-			drawCenteredString(g2, bannerTxt, 0, yCur + 11);
+			drawCenteredString(g2, profile.bannerText, 0, yCur + 11);
 			yCur += 17;
 		}
 
@@ -755,127 +866,73 @@ public class VarrockHeraldOverlay extends Overlay
 		// Screaming full-width headline featuring the player!
 		int headY = ruleY + 18;
 		g2.setFont(fHeadline);
-		Color headlineColor = isDouble
+		Color headlineColor = profile.isDouble
 			? (tier.isDarkEdition() ? new Color(0xFD, 0xE0, 0x47) : tier.getAccent())
 			: (tier.isDarkEdition() ? liveGlow : tier.getAccent());
 		g2.setColor(headlineColor);
-		String trimmedHead = ellipsize(g2, edition.getHeadline(), pw - 26);
-		drawCenteredString(g2, trimmedHead, 0, headY);
+		drawCenteredString(g2, ellipsize(g2, edition.getHeadline(), pw - 26), 0, headY);
 
 		g2.setColor(tier.isDarkEdition() ? new Color(255, 240, 200, 56) : new Color(30, 22, 12, 72));
 		g2.fillRect(ox + 10, headY + 6, pw - 20, 1);
 
-		// Natural 2-column newspaper front-page layout (Big Unboxed Hero Left + Wide Editorial Story Right)
-		int bodyY = headY + 10;
-		int bodyH = (oy + ph - 22) - bodyY;
+		return headY + 10;
+	}
 
-		if (isDouble)
-		{
-			renderDoubleBody(g2, edition, tier, ox, pw, bodyY, bodyH, now, fBold, fRegular, fSmall);
-		}
-		else
-		{
-			renderSingleBody(g2, edition, tier, ox, pw, bodyY, bodyH, now, fBold, fRegular, fSmall);
-		}
-
-		// Bottom ticker bar (safe max-width keeps ticker cleanly away from bottom-right wax seal)
-		int footY = oy + ph - 17;
-		g2.setColor(tier.isDarkEdition() ? new Color(255, 240, 200, 30) : new Color(30, 22, 12, 30));
-		g2.fillRect(ox + 10, footY - 3, pw - 20, 13);
-		g2.setFont(fSmall);
-		g2.setColor(tier.getInkMuted());
-		drawCenteredString(g2, ellipsize(g2, edition.getTickerText(), pw - 108), 0, footY + 7);
-
-		// Bottom-right corner seal: quiet printed editorial rubber ink stamp for Rare, delayed wax seal SLAM for Epic+ / Pet / Double!
-		if (!hasWaxSeal)
+	private void drawSealOrStamp(
+		Graphics2D g2,
+		PressVisualProfile profile,
+		int ox,
+		int oy,
+		int pw,
+		int ph,
+		long elapsed,
+		Font fSmall
+	)
+	{
+		if (!profile.hasWaxSeal)
 		{
 			drawRareInkStamp(g2, ox + pw - 42, oy + ph - 27, fSmall);
 		}
-		else if (config.enableWaxSeal() && elapsed >= stampMs)
+		else if (config.enableWaxSeal() && elapsed >= profile.stampMs && profile.sealImage != null)
 		{
-			double st = Math.min(1.0, (elapsed - stampMs) / 140.0);
+			double st = Math.min(1.0, (elapsed - profile.stampMs) / 140.0);
 			double sScale = 2.3 - 1.3 * (1.0 - Math.pow(1.0 - st, 3.0));
-			BufferedImage sealImg = (tier.isEmeraldSeal() && !isDouble) ? emeraldSeal : crimsonSeal;
-			int sx = ox + pw - 26;
-			int sy = oy + ph - 28;
-
-			if (sealImg != null)
-			{
-				AffineTransform beforeSeal = g2.getTransform();
-				g2.translate(sx, sy);
-				g2.rotate(0.14);
-				g2.scale(sScale, sScale);
-				g2.drawImage(sealImg, -26, -26, 52, 52, null);
-				g2.setTransform(beforeSeal);
-			}
+			AffineTransform beforeSeal = g2.getTransform();
+			g2.translate(ox + pw - 26, oy + ph - 28);
+			g2.rotate(0.14);
+			g2.scale(sScale, sScale);
+			g2.drawImage(profile.sealImage, -26, -26, 52, 52, null);
+			g2.setTransform(beforeSeal);
 		}
+	}
 
-		// Top-left corner pinned badge for Wish List items (mirrors top-right NEW CLOG badge!)
-		if (edition.isWishListed() && elapsed >= landMs)
-		{
-			double badgeT = Math.min(1.0, (elapsed - landMs) / 180.0);
-			double badgeScale = 1.35 - 0.35 * (1.0 - Math.pow(1.0 - badgeT, 3.0));
-			AffineTransform beforeTag = g2.getTransform();
-			g2.translate(ox + 44, oy - 1);
-			g2.rotate(-0.05);
-			g2.scale(badgeScale, badgeScale);
-			g2.setColor(new Color(0, 0, 0, 105));
-			g2.fillRect(-41, -6, 86, 16);
-			g2.setColor(new Color(0x1E, 0x3A, 0x8A));
-			g2.fillRect(-43, -8, 86, 16);
-			g2.setColor(new Color(0xFD, 0xE0, 0x47));
-			g2.setStroke(new BasicStroke(1.5f));
-			g2.drawRect(-43, -8, 86, 16);
-			g2.setFont(fSmall);
-			drawCenteredString(g2, "★ WISH LIST!", 0, 4);
-			g2.setTransform(beforeTag);
-		}
-
-		// Top-right corner pinned badge for New Collection Log (never covers wax seal or ticker!)
-		if (edition.isNewCollectionLog() && elapsed >= landMs)
-		{
-			double badgeT = Math.min(1.0, (elapsed - landMs) / 180.0);
-			double badgeScale = 1.35 - 0.35 * (1.0 - Math.pow(1.0 - badgeT, 3.0));
-			AffineTransform beforeTag = g2.getTransform();
-			g2.translate(ox + pw - 42, oy - 1);
-			g2.rotate(0.05);
-			g2.scale(badgeScale, badgeScale);
-			g2.setColor(new Color(0, 0, 0, 105));
-			g2.fillRect(-40, -6, 84, 16);
-			g2.setColor(new Color(0x88, 0x13, 0x37));
-			g2.fillRect(-42, -8, 84, 16);
-			g2.setColor(new Color(0xFD, 0xE0, 0x47));
-			g2.setStroke(new BasicStroke(1.5f));
-			g2.drawRect(-42, -8, 84, 16);
-			g2.setFont(fSmall);
-			drawCenteredString(g2, "★ NEW CLOG!", 0, 4);
-			g2.setTransform(beforeTag);
-		}
-
-		// Restore transform, composite, and default pixel hints before drawing optional 1:1 queue pill
-		g2.setTransform(savedTx);
-		g2.setComposite(savedComp);
-		if (useScaledCrispHints)
-		{
-			g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_OFF);
-			g2.setRenderingHint(RenderingHints.KEY_FRACTIONALMETRICS, RenderingHints.VALUE_FRACTIONALMETRICS_OFF);
-			g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_OFF);
-			g2.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_NEAREST_NEIGHBOR);
-		}
-
-		if (!dismissing && queuedCount > 0 && nextQueued != null)
-		{
-			float pillAlpha = Math.max(0.0f, Math.min(1.0f, exitAlpha * hoverAlpha));
-			if (pillAlpha > 0.02f)
-			{
-				g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, pillAlpha));
-				int pillY = layout.queueAbove
-					? Math.max(6, (int) (cy - (ph * effectiveScale) / 2.0 - 26))
-					: (int) (cy + (ph * effectiveScale) / 2.0 + 16);
-				drawQueuePill(g2, cx, pillY, queuedCount, nextQueued, progress);
-				g2.setComposite(savedComp);
-			}
-		}
+	private static void drawCornerBadge(
+		Graphics2D g2,
+		int x,
+		int y,
+		int width,
+		double rotation,
+		Color fill,
+		String text,
+		double badgeScale,
+		Font fSmall
+	)
+	{
+		int halfW = width / 2;
+		AffineTransform beforeTag = g2.getTransform();
+		g2.translate(x, y);
+		g2.rotate(rotation);
+		g2.scale(badgeScale, badgeScale);
+		g2.setColor(new Color(0, 0, 0, 105));
+		g2.fillRect(-halfW + 2, -6, width, 16);
+		g2.setColor(fill);
+		g2.fillRect(-halfW, -8, width, 16);
+		g2.setColor(new Color(0xFD, 0xE0, 0x47));
+		g2.setStroke(new BasicStroke(1.5f));
+		g2.drawRect(-halfW, -8, width, 16);
+		g2.setFont(fSmall);
+		drawCenteredString(g2, text, 0, 4);
+		g2.setTransform(beforeTag);
 	}
 
 	private Rectangle getVisibleWidgetBounds(int componentId)
@@ -1029,7 +1086,7 @@ public class VarrockHeraldOverlay extends Overlay
 		// RIGHT TOP: Editorial Drop Callout (Unboxed Glowing Item Sprite + Full Untruncated Name + Value + Source/KC)
 		int itemRowY = bodyY + 2;
 		int iconSize = 48;
-		drawUnboxedLootIcon(g2, rightX, itemRowY, iconSize, 44, drop, now);
+		drawUnboxedLootIcon(g2, rightX, itemRowY, iconSize, 44, drop, tier.isDarkEdition(), now);
 
 		int infoX = rightX + iconSize + 8;
 		int infoW = rightW - iconSize - 8;
@@ -1157,7 +1214,7 @@ public class VarrockHeraldOverlay extends Overlay
 		Font fSmall
 	)
 	{
-		drawUnboxedLootIcon(g2, x, y, 42, 40, drop, now);
+		drawUnboxedLootIcon(g2, x, y, 42, 40, drop, paperTier.isDarkEdition(), now);
 		int tx = x + 48;
 		int tw = w - 50;
 		String name = (drop.getQuantity() > 1 ? drop.getQuantity() + "x " : "") + drop.getItemName();
@@ -1178,7 +1235,16 @@ public class VarrockHeraldOverlay extends Overlay
 		g2.drawString(ellipsize(g2, valLine, tw), tx, y + 32);
 	}
 
-	private void drawUnboxedLootIcon(Graphics2D g2, int x, int y, int w, int h, HeraldEdition.FeaturedDrop drop, long now)
+	private void drawUnboxedLootIcon(
+		Graphics2D g2,
+		int x,
+		int y,
+		int w,
+		int h,
+		HeraldEdition.FeaturedDrop drop,
+		boolean darkPaper,
+		long now
+	)
 	{
 		int cx = x + w / 2;
 		int cy = y + h / 2;
@@ -1215,7 +1281,7 @@ public class VarrockHeraldOverlay extends Overlay
 			// Feathered radial ground shadow synced subtly with bob (zero hard ellipse edge)
 			double bobNorm = (bob + 2.0) / 4.0;
 			float shRx = (float) Math.max(8.0, drawW * (0.36 + 0.08 * bobNorm));
-			int shAlpha = drop.getTier().isDarkEdition() ? (int) Math.round(68 + 24 * bobNorm) : (int) Math.round(32 + 16 * bobNorm);
+			int shAlpha = darkPaper ? (int) Math.round(68 + 24 * bobNorm) : (int) Math.round(32 + 16 * bobNorm);
 			AffineTransform beforeShadow = g2.getTransform();
 			g2.translate(cx, cy + drawH / 2.0 + 1.0);
 			g2.scale(1.0, 0.28);
@@ -1470,46 +1536,8 @@ public class VarrockHeraldOverlay extends Overlay
 	}
 
 	// ========================
-	// PARTICLES
+	// TIMING, STAMPS & VISUAL HELPERS
 	// ========================
-
-	private void spawnFirework(int x, int y, DropTier tier)
-	{
-		float baseHue = tier == DropTier.PET_UNTRADEABLE ? 0.42f
-			: tier == DropTier.LEGENDARY ? 0.12f
-			: tier == DropTier.EPIC ? 0.77f
-			: rng.nextFloat();
-
-		for (int i = 0; i < 32; i++)
-		{
-			double a = (Math.PI * 2.0 * i) / 32.0 + (rng.nextDouble() - 0.5) * 0.12;
-			double s = 1.6 + rng.nextDouble() * 3.8;
-			Color c;
-			if (tier.isPrismatic())
-			{
-				// Royal collector fireworks: burnished gold leaf, crimson velvet, and champagne ivory sparks
-				int pick = i % 3;
-				if (pick == 0)
-				{
-					c = new Color(0xFB, 0xBF, 0x24);
-				}
-				else if (pick == 1)
-				{
-					c = new Color(0xE1, 0x1D, 0x48);
-				}
-				else
-				{
-					c = new Color(0xFE, 0xF0, 0x8A);
-				}
-			}
-			else
-			{
-				float h = (baseHue + (rng.nextFloat() - 0.5f) * 0.08f + 1.0f) % 1.0f;
-				c = Color.getHSBColor(h, 0.88f, 0.96f);
-			}
-			fireworks.add(new FireworkParticle(x, y, Math.cos(a) * s, Math.sin(a) * s, c, 3 + rng.nextInt(3), 1.0f, 0.015f + rng.nextFloat() * 0.01f));
-		}
-	}
 
 	private static long landingDurationFor(DropTier tier, boolean isDouble)
 	{
@@ -1567,7 +1595,7 @@ public class VarrockHeraldOverlay extends Overlay
 	}
 
 	/**
-	 * Quiet printed editorial rubber ink stamp for Rare (100k+) editions (already inked on the paper, no slam/shake).
+	 * Quiet printed editorial rubber ink stamp for Rare editions (already inked on the paper, no slam/shake).
 	 */
 	private void drawRareInkStamp(Graphics2D g2, int sx, int sy, Font fSmall)
 	{
@@ -1586,7 +1614,7 @@ public class VarrockHeraldOverlay extends Overlay
 		g2.setColor(new Color(0x1E, 0x3A, 0x8A, 185));
 		drawCenteredString(g2, "VERIFIED", 0, -1);
 		g2.setColor(new Color(0x1D, 0x4E, 0xD8, 150));
-		drawCenteredString(g2, "RARE FIND", 0, 8);
+		drawCenteredString(g2, DropTier.RARE.getStampLabel(), 0, 8);
 
 		g2.setTransform(before);
 	}
@@ -1598,110 +1626,6 @@ public class VarrockHeraldOverlay extends Overlay
 		int g = (int) Math.round(179 + (240 - 179) * t);
 		int b = (int) Math.round(8 + (138 - 8) * t);
 		return new Color(r, g, b);
-	}
-
-	private void spawnCoins(int cx, int cy, int count)
-	{
-		for (int i = 0; i < count; i++)
-		{
-			int side = rng.nextBoolean() ? 1 : -1;
-			coins.add(new CoinParticle(
-				cx + side * (160 + rng.nextInt(80)),
-				cy + rng.nextInt(80) - 40,
-				side * (1.2 + rng.nextDouble() * 3.4),
-				-2.4 - rng.nextDouble() * 4.4,
-				rng.nextDouble() * Math.PI * 2.0,
-				0.16 + rng.nextDouble() * 0.2,
-				4.0 + rng.nextDouble() * 2.5,
-				1.0f,
-				0.008f + rng.nextFloat() * 0.006f
-			));
-		}
-	}
-
-	private void spawnWaxPuff(int x, int y, Color col)
-	{
-		for (int i = 0; i < 16; i++)
-		{
-			double a = (Math.PI * 2.0 * i) / 16.0 + rng.nextDouble() * 0.2;
-			double s = 1.4 + rng.nextDouble() * 3.2;
-			waxPuffs.add(new WaxParticle(x, y, Math.cos(a) * s, Math.sin(a) * s, col, 3, 1.0f, 0.04f));
-		}
-	}
-
-	private void updateAndDrawFireworks(Graphics2D g2, float step)
-	{
-		Iterator<FireworkParticle> it = fireworks.iterator();
-		while (it.hasNext())
-		{
-			FireworkParticle p = it.next();
-			p.x += p.vx * step;
-			p.y += p.vy * step;
-			p.vy += 0.05 * step;
-			p.vx *= Math.pow(0.985, step);
-			p.life -= p.decay * step;
-			if (p.life <= 0f)
-			{
-				it.remove();
-				continue;
-			}
-			g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, Math.max(0f, Math.min(1f, p.life))));
-			g2.setColor(p.color);
-			g2.fillRect((int) p.x, (int) p.y, p.size, p.size);
-		}
-		g2.setComposite(AlphaComposite.SrcOver);
-	}
-
-	private void updateAndDrawCoins(Graphics2D g2, float step, int vh)
-	{
-		Iterator<CoinParticle> it = coins.iterator();
-		while (it.hasNext())
-		{
-			CoinParticle c = it.next();
-			c.x += c.vx * step;
-			c.y += c.vy * step;
-			c.vy += 0.13 * step;
-			c.spin += c.vspin * step;
-			c.life -= c.decay * step;
-			if (c.life <= 0f || c.y > vh + 20)
-			{
-				it.remove();
-				continue;
-			}
-			float alpha = Math.min(1f, c.life * 1.3f);
-			g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, alpha));
-			double rx = Math.max(1.5, c.size * Math.abs(Math.cos(c.spin)));
-			Shape oval = new Ellipse2D.Double(c.x - rx, c.y - c.size, rx * 2.0, c.size * 2.0);
-			g2.setColor(new Color(0xFA, 0xCC, 0x15));
-			g2.fill(oval);
-			g2.setColor(new Color(0x92, 0x40, 0x0E));
-			g2.setStroke(new BasicStroke(1f));
-			g2.draw(oval);
-		}
-		g2.setComposite(AlphaComposite.SrcOver);
-	}
-
-	private void updateAndDrawWaxPuffs(Graphics2D g2, float step)
-	{
-		Iterator<WaxParticle> it = waxPuffs.iterator();
-		while (it.hasNext())
-		{
-			WaxParticle w = it.next();
-			w.x += w.vx * step;
-			w.y += w.vy * step;
-			w.vx *= Math.pow(0.90, step);
-			w.vy *= Math.pow(0.90, step);
-			w.life -= w.decay * step;
-			if (w.life <= 0f)
-			{
-				it.remove();
-				continue;
-			}
-			g2.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, Math.max(0f, w.life)));
-			g2.setColor(w.color);
-			g2.fillRect((int) w.x, (int) w.y, w.size, w.size);
-		}
-		g2.setComposite(AlphaComposite.SrcOver);
 	}
 
 	// ========================
@@ -1819,44 +1743,134 @@ public class VarrockHeraldOverlay extends Overlay
 		}
 	}
 
-	private static final class FireworkParticle
+	private static final class EntranceTransform
 	{
-		double x, y, vx, vy;
-		Color color;
-		int size;
-		float life, decay;
+		final double animScale;
+		final double angle;
+		final double slideY;
+		final float enterAlpha;
+		final double jx;
+		final double jy;
 
-		FireworkParticle(double x, double y, double vx, double vy, Color color, int size, float life, float decay)
+		EntranceTransform(double animScale, double angle, double slideY, float enterAlpha, double jx, double jy)
 		{
-			this.x = x; this.y = y; this.vx = vx; this.vy = vy;
-			this.color = color; this.size = size; this.life = life; this.decay = decay;
+			this.animScale = animScale;
+			this.angle = angle;
+			this.slideY = slideY;
+			this.enterAlpha = enterAlpha;
+			this.jx = jx;
+			this.jy = jy;
 		}
 	}
 
-	private static final class CoinParticle
+	private static final class PressVisualProfile
 	{
-		double x, y, vx, vy, spin, vspin, size;
-		float life, decay;
+		final DropTier tier;
+		final boolean isDouble;
+		final boolean compactWilderness;
+		final long landMs;
+		final long stampMs;
+		final double stampJolt;
+		final boolean hasWaxSeal;
+		final boolean heavySlam;
+		final boolean prismaticGlow;
+		final boolean screenAura;
+		final boolean outerGlow;
+		final boolean shimmer;
+		final int coinCount;
+		final int fireworkWaves;
+		final boolean dualFireworks;
+		final BufferedImage sealImage;
+		final Color waxPuffColor;
+		final boolean goldWaxPuff;
+		final String bannerText;
+		final Color bannerColor;
 
-		CoinParticle(double x, double y, double vx, double vy, double spin, double vspin, double size, float life, float decay)
+		private PressVisualProfile(
+			DropTier tier,
+			boolean isDouble,
+			boolean compactWilderness,
+			long landMs,
+			long stampMs,
+			double stampJolt,
+			boolean hasWaxSeal,
+			boolean heavySlam,
+			boolean prismaticGlow,
+			boolean screenAura,
+			boolean outerGlow,
+			boolean shimmer,
+			int coinCount,
+			int fireworkWaves,
+			boolean dualFireworks,
+			BufferedImage sealImage,
+			Color waxPuffColor,
+			boolean goldWaxPuff,
+			String bannerText,
+			Color bannerColor
+		)
 		{
-			this.x = x; this.y = y; this.vx = vx; this.vy = vy;
-			this.spin = spin; this.vspin = vspin; this.size = size;
-			this.life = life; this.decay = decay;
+			this.tier = tier;
+			this.isDouble = isDouble;
+			this.compactWilderness = compactWilderness;
+			this.landMs = landMs;
+			this.stampMs = stampMs;
+			this.stampJolt = stampJolt;
+			this.hasWaxSeal = hasWaxSeal;
+			this.heavySlam = heavySlam;
+			this.prismaticGlow = prismaticGlow;
+			this.screenAura = screenAura;
+			this.outerGlow = outerGlow;
+			this.shimmer = shimmer;
+			this.coinCount = coinCount;
+			this.fireworkWaves = fireworkWaves;
+			this.dualFireworks = dualFireworks;
+			this.sealImage = sealImage;
+			this.waxPuffColor = waxPuffColor;
+			this.goldWaxPuff = goldWaxPuff;
+			this.bannerText = bannerText;
+			this.bannerColor = bannerColor;
 		}
-	}
 
-	private static final class WaxParticle
-	{
-		double x, y, vx, vy;
-		Color color;
-		int size;
-		float life, decay;
-
-		WaxParticle(double x, double y, double vx, double vy, Color color, int size, float life, float decay)
+		static PressVisualProfile resolve(
+			DropTier tier,
+			boolean isDouble,
+			boolean compactWilderness,
+			BufferedImage crimsonSeal,
+			BufferedImage emeraldSeal
+		)
 		{
-			this.x = x; this.y = y; this.vx = vx; this.vy = vy;
-			this.color = color; this.size = size; this.life = life; this.decay = decay;
+			boolean highTierOrDouble = tier.getIntensity() >= DropTier.LEGENDARY.getIntensity() || isDouble;
+			boolean heavySlam = isDouble || tier == DropTier.MYTHIC;
+			boolean emerald = tier.isEmeraldSeal() && !isDouble;
+			String bannerText = isDouble
+				? "★ EXTRA! EXTRA! DOUBLE JACKPOT SPECIAL EDITION ★"
+				: tier.getEditionBanner();
+			Color bannerColor = isDouble
+				? new Color(0x88, 0x13, 0x37)
+				: (tier.isDarkEdition() ? tier.getAccent() : tier.getBorderColor());
+
+			return new PressVisualProfile(
+				tier,
+				isDouble,
+				compactWilderness,
+				compactWilderness ? 260L : landingDurationFor(tier, isDouble),
+				compactWilderness ? 560L : stampDelayFor(tier, isDouble),
+				stampJoltFor(tier, isDouble),
+				isDouble || tier != DropTier.RARE,
+				heavySlam,
+				tier.isPrismatic() || isDouble,
+				!compactWilderness && highTierOrDouble,
+				highTierOrDouble,
+				tier.isShimmer() || isDouble,
+				compactWilderness ? 0 : (isDouble ? 56 : tier.getCoinCount()),
+				compactWilderness ? 0 : (isDouble ? 6 : tier.getFireworkWaves()),
+				highTierOrDouble,
+				emerald ? emeraldSeal : crimsonSeal,
+				emerald ? new Color(0x10, 0xB9, 0x81) : new Color(0xDC, 0x26, 0x26),
+				heavySlam,
+				bannerText,
+				bannerColor
+			);
 		}
 	}
 }

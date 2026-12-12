@@ -2,6 +2,7 @@ package com.tinybad.varrockherald;
 
 import com.google.gson.Gson;
 import java.awt.Rectangle;
+import java.util.List;
 import net.runelite.api.HitsplatID;
 import org.junit.Assert;
 import org.junit.BeforeClass;
@@ -192,6 +193,227 @@ public class DropRatesTest
 		);
 		Assert.assertTrue(collapsed.compactWilderness);
 		Assert.assertTrue("Collapsed chatbox fallback should sit above controls bar", collapsed.cy + (226 * collapsed.scale) / 2.0 <= 772.0);
+	}
+
+	@Test
+	public void testDoubleEditionBatchPlanning()
+	{
+		VarrockHeraldPlugin.PendingDrop rare100kA = pending("Vorkath", "Battlestaff", 110_000L, DropTier.RARE, false, false);
+		VarrockHeraldPlugin.PendingDrop rare100kB = pending("Vorkath", "Dragon bolts (unf)", 160_000L, DropTier.RARE, false, false);
+		VarrockHeraldPlugin.PendingDrop wishList0gp = pending("Vorkath", "Clue scroll (elite)", 0L, DropTier.RARE, false, true);
+		VarrockHeraldPlugin.PendingDrop epic2m = pending("Chambers of Xeric", "Dexterous prayer scroll", 2_000_000L, DropTier.EPIC, false, false);
+		VarrockHeraldPlugin.PendingDrop epic3m = pending("Barrows", "Ahrim's robetop", 3_000_000L, DropTier.EPIC, false, false);
+		VarrockHeraldPlugin.PendingDrop epic1m = pending("Barrows", "Karil's leathertop", 1_500_000L, DropTier.EPIC, false, false);
+		VarrockHeraldPlugin.PendingDrop legendary15m = pending("Chambers of Xeric", "Dragon hunter crossbow", 15_000_000L, DropTier.LEGENDARY, false, false);
+		VarrockHeraldPlugin.PendingDrop legendary30m = pending("General Graardor", "Bandos chestplate", 30_000_000L, DropTier.LEGENDARY, false, false);
+		VarrockHeraldPlugin.PendingDrop mythic1b = pending("Chambers of Xeric", "Twisted bow", 1_000_000_000L, DropTier.MYTHIC, false, false);
+		VarrockHeraldPlugin.PendingDrop petOlmlet = pending("Chambers of Xeric", "Olmlet", 0L, DropTier.PET_UNTRADEABLE, true, false);
+		VarrockHeraldPlugin.PendingDrop relicHa = pending("Vorkath", "Vorkath's head", 30_000L, DropTier.PET_UNTRADEABLE, false, false);
+
+		// Null, empty, and single-item batches
+		Assert.assertTrue(VarrockHeraldPlugin.planBatchEditions(null, VarrockHeraldConfig.DoubleEditionMinTier.LEGENDARY).isEmpty());
+		Assert.assertTrue(VarrockHeraldPlugin.planBatchEditions(List.of(), VarrockHeraldConfig.DoubleEditionMinTier.LEGENDARY).isEmpty());
+		List<List<VarrockHeraldPlugin.PendingDrop>> single = VarrockHeraldPlugin.planBatchEditions(
+			List.of(rare100kA),
+			VarrockHeraldConfig.DoubleEditionMinTier.LEGENDARY
+		);
+		Assert.assertEquals(1, single.size());
+		Assert.assertEquals(1, single.get(0).size());
+
+		// Two 100k Rare drops under EPIC or LEGENDARY threshold -> single best Rare drop (no Double, no second popup)
+		List<List<VarrockHeraldPlugin.PendingDrop>> twoRares = VarrockHeraldPlugin.planBatchEditions(
+			List.of(rare100kA, rare100kB),
+			VarrockHeraldConfig.DoubleEditionMinTier.EPIC
+		);
+		Assert.assertEquals(1, twoRares.size());
+		Assert.assertEquals(1, twoRares.get(0).size());
+		Assert.assertEquals("Dragon bolts (unf)", twoRares.get(0).get(0).drop.getItemName());
+
+		// Explicit 0 GP Wish List item wins same-tier tie over 160k ordinary Rare side loot
+		List<List<VarrockHeraldPlugin.PendingDrop>> wishVsSideLoot = VarrockHeraldPlugin.planBatchEditions(
+			List.of(rare100kB, wishList0gp),
+			VarrockHeraldConfig.DoubleEditionMinTier.LEGENDARY
+		);
+		Assert.assertEquals(1, wishVsSideLoot.size());
+		Assert.assertEquals(1, wishVsSideLoot.get(0).size());
+		Assert.assertEquals("Clue scroll (elite)", wishVsSideLoot.get(0).get(0).drop.getItemName());
+
+		// 1B Mythic + two 100k Rare drops -> single Mythic drop only
+		List<List<VarrockHeraldPlugin.PendingDrop>> mythicPlusTwoRares = VarrockHeraldPlugin.planBatchEditions(
+			List.of(rare100kA, mythic1b, rare100kB),
+			VarrockHeraldConfig.DoubleEditionMinTier.LEGENDARY
+		);
+		Assert.assertEquals(1, mythicPlusTwoRares.size());
+		Assert.assertEquals(1, mythicPlusTwoRares.get(0).size());
+		Assert.assertEquals("Twisted bow", mythicPlusTwoRares.get(0).get(0).drop.getItemName());
+
+		// Pet + 100k Rare drop -> pure Pet single edition (not hijacked by 100k side loot)
+		List<List<VarrockHeraldPlugin.PendingDrop>> petPlusRare = VarrockHeraldPlugin.planBatchEditions(
+			List.of(rare100kB, petOlmlet),
+			VarrockHeraldConfig.DoubleEditionMinTier.LEGENDARY
+		);
+		Assert.assertEquals(1, petPlusRare.size());
+		Assert.assertEquals(1, petPlusRare.get(0).size());
+		Assert.assertEquals("Olmlet", petPlusRare.get(0).get(0).drop.getItemName());
+
+		// Pet (0 GP) beats non-pet Rare Untradeable (HA > 0 GP) as Double lead
+		List<List<VarrockHeraldPlugin.PendingDrop>> petPlusRelic = VarrockHeraldPlugin.planBatchEditions(
+			List.of(relicHa, petOlmlet),
+			VarrockHeraldConfig.DoubleEditionMinTier.LEGENDARY
+		);
+		Assert.assertEquals(1, petPlusRelic.size());
+		Assert.assertEquals(2, petPlusRelic.get(0).size());
+		Assert.assertEquals("Olmlet", petPlusRelic.get(0).get(0).drop.getItemName());
+		Assert.assertEquals("Vorkath's head", petPlusRelic.get(0).get(1).drop.getItemName());
+
+		// Default LEGENDARY min tier: 1B + 2M -> single 1B only; 1B + 15M + 100k -> Double (1B + 15M), 100k ignored
+		List<List<VarrockHeraldPlugin.PendingDrop>> defaultLegendMythicEpic = VarrockHeraldPlugin.planBatchEditions(
+			List.of(epic2m, mythic1b),
+			null
+		);
+		Assert.assertEquals(1, defaultLegendMythicEpic.size());
+		Assert.assertEquals(1, defaultLegendMythicEpic.get(0).size());
+		Assert.assertEquals("Twisted bow", defaultLegendMythicEpic.get(0).get(0).drop.getItemName());
+
+		List<List<VarrockHeraldPlugin.PendingDrop>> defaultLegendMythicLegend = VarrockHeraldPlugin.planBatchEditions(
+			List.of(legendary15m, mythic1b, rare100kA),
+			VarrockHeraldConfig.DoubleEditionMinTier.LEGENDARY
+		);
+		Assert.assertEquals(1, defaultLegendMythicLegend.size());
+		Assert.assertEquals(2, defaultLegendMythicLegend.get(0).size());
+		Assert.assertEquals("Twisted bow", defaultLegendMythicLegend.get(0).get(0).drop.getItemName());
+		Assert.assertEquals("Dragon hunter crossbow", defaultLegendMythicLegend.get(0).get(1).drop.getItemName());
+
+		// EPIC min tier: 1B + 2M + 100k -> 1 Double (1B + 2M), trailing 100k ignored
+		List<List<VarrockHeraldPlugin.PendingDrop>> mythicEpicRare = VarrockHeraldPlugin.planBatchEditions(
+			List.of(rare100kA, epic2m, mythic1b),
+			VarrockHeraldConfig.DoubleEditionMinTier.EPIC
+		);
+		Assert.assertEquals(1, mythicEpicRare.size());
+		Assert.assertEquals(2, mythicEpicRare.get(0).size());
+		Assert.assertEquals("Twisted bow", mythicEpicRare.get(0).get(0).drop.getItemName());
+		Assert.assertEquals("Dexterous prayer scroll", mythicEpicRare.get(0).get(1).drop.getItemName());
+
+		// MYTHIC min tier: 1B + 15M -> single 1B only; 1B + Olmlet -> Double (1B lead, Olmlet second)
+		List<List<VarrockHeraldPlugin.PendingDrop>> mythicOnlyRejectsLegend = VarrockHeraldPlugin.planBatchEditions(
+			List.of(legendary15m, mythic1b),
+			VarrockHeraldConfig.DoubleEditionMinTier.MYTHIC
+		);
+		Assert.assertEquals(1, mythicOnlyRejectsLegend.size());
+		Assert.assertEquals(1, mythicOnlyRejectsLegend.get(0).size());
+		Assert.assertEquals("Twisted bow", mythicOnlyRejectsLegend.get(0).get(0).drop.getItemName());
+
+		List<List<VarrockHeraldPlugin.PendingDrop>> mythicPlusPet = VarrockHeraldPlugin.planBatchEditions(
+			List.of(petOlmlet, mythic1b),
+			VarrockHeraldConfig.DoubleEditionMinTier.MYTHIC
+		);
+		Assert.assertEquals(1, mythicPlusPet.size());
+		Assert.assertEquals(2, mythicPlusPet.get(0).size());
+		Assert.assertEquals("Twisted bow", mythicPlusPet.get(0).get(0).drop.getItemName());
+		Assert.assertEquals("Olmlet", mythicPlusPet.get(0).get(1).drop.getItemName());
+
+		// Genuine triple Epic+ chest under EPIC min tier -> 1 Double (top 2) + 1 Single (3rd Epic)
+		List<List<VarrockHeraldPlugin.PendingDrop>> tripleEpic = VarrockHeraldPlugin.planBatchEditions(
+			List.of(epic1m, epic3m, epic2m),
+			VarrockHeraldConfig.DoubleEditionMinTier.EPIC
+		);
+		Assert.assertEquals(2, tripleEpic.size());
+		Assert.assertEquals(2, tripleEpic.get(0).size());
+		Assert.assertEquals("Ahrim's robetop", tripleEpic.get(0).get(0).drop.getItemName());
+		Assert.assertEquals("Dexterous prayer scroll", tripleEpic.get(0).get(1).drop.getItemName());
+		Assert.assertEquals(1, tripleEpic.get(1).size());
+		Assert.assertEquals("Karil's leathertop", tripleEpic.get(1).get(0).drop.getItemName());
+
+		// Opt-in RARE min tier: two 100k drops combine into Double
+		List<List<VarrockHeraldPlugin.PendingDrop>> optInRare = VarrockHeraldPlugin.planBatchEditions(
+			List.of(rare100kA, rare100kB),
+			VarrockHeraldConfig.DoubleEditionMinTier.RARE
+		);
+		Assert.assertEquals(1, optInRare.size());
+		Assert.assertEquals(2, optInRare.get(0).size());
+
+		// OFF mode: preserves simultaneous Legendary+/Mythic/Pet as separate single editions; ignores extra Rare/Epic
+		List<List<VarrockHeraldPlugin.PendingDrop>> offMythicLegendPet = VarrockHeraldPlugin.planBatchEditions(
+			List.of(rare100kA, legendary30m, petOlmlet, mythic1b),
+			VarrockHeraldConfig.DoubleEditionMinTier.OFF
+		);
+		Assert.assertEquals(3, offMythicLegendPet.size());
+		Assert.assertEquals("Twisted bow", offMythicLegendPet.get(0).get(0).drop.getItemName());
+		Assert.assertEquals("Olmlet", offMythicLegendPet.get(1).get(0).drop.getItemName());
+		Assert.assertEquals("Bandos chestplate", offMythicLegendPet.get(2).get(0).drop.getItemName());
+
+		List<List<VarrockHeraldPlugin.PendingDrop>> offTwoRares = VarrockHeraldPlugin.planBatchEditions(
+			List.of(rare100kA, rare100kB),
+			VarrockHeraldConfig.DoubleEditionMinTier.OFF
+		);
+		Assert.assertEquals(1, offTwoRares.size());
+		Assert.assertEquals(1, offTwoRares.get(0).size());
+		Assert.assertEquals("Dragon bolts (unf)", offTwoRares.get(0).get(0).drop.getItemName());
+	}
+
+	@Test
+	public void testKillCountTrackerAndScreenshotMinTier()
+	{
+		KillCountTracker tracker = new KillCountTracker(null);
+
+		Assert.assertTrue(tracker.recordKillCountFromChat("Your Vorkath kill count is: 1,234."));
+		Assert.assertEquals(1234, tracker.resolveKillCount("Vorkath"));
+		Assert.assertEquals("Vorkath", tracker.getFreshBossSource("Gielinor"));
+
+		Assert.assertTrue(tracker.recordKillCountFromChat("Your completed Chambers of Xeric Challenge Mode count is: 88."));
+		Assert.assertEquals(88, tracker.resolveKillCount("Chambers of Xeric"));
+
+		Assert.assertTrue(tracker.recordKillCountFromChat("Your Lunar chest count is: 52."));
+		Assert.assertEquals(52, tracker.resolveKillCount("Moons of Peril"));
+
+		Assert.assertTrue(tracker.recordKillCountFromChat("You have completed 410 Hard Treasure Trails."));
+		Assert.assertEquals(410, tracker.resolveKillCount("Clue Scroll (Hard)"));
+
+		Assert.assertTrue(tracker.recordKillCountFromChat("Amount of rifts you have closed: 300."));
+		Assert.assertEquals(300, tracker.resolveKillCount("Guardians of the Rift"));
+
+		Assert.assertTrue(tracker.recordNewClogFromChat("New item added to your collection log: Vorki"));
+		RareUntradeables.PetInfo pet = tracker.resolveRecentClogPet();
+		Assert.assertNotNull(pet);
+		Assert.assertEquals("Vorki", pet.getName());
+		Assert.assertTrue(tracker.consumeNewClogFlag("Vorki"));
+		Assert.assertFalse(tracker.consumeNewClogFlag("Vorki"));
+
+		tracker.reset();
+		Assert.assertEquals(-1, tracker.resolveKillCount("Vorkath"));
+		Assert.assertEquals("Gielinor", tracker.getFreshBossSource("Gielinor"));
+
+		// Derived curated rare untradeable set keeps all 156 entries (62 pets + 94 curated items)
+		Assert.assertEquals(156, RareUntradeables.getCuratedItemCount());
+		Assert.assertTrue(RareUntradeables.isCuratedRareUntradeable("Sanguine dust"));
+		Assert.assertTrue(RareUntradeables.isCuratedRareUntradeable("Olmlet"));
+		Assert.assertTrue(RareUntradeables.matchesCustomRule("clue scroll*", "clue scroll (elite)", 12073));
+		Assert.assertTrue(RareUntradeables.matchesCustomRule("12073", "clue scroll (elite)", 12073));
+		Assert.assertFalse(RareUntradeables.matchesCustomRule("12073", "clue scroll (elite)", -1));
+
+		// Screenshot tier symmetry: MYTHIC includes Pets; PET_UNTRADEABLE matches Pet/Relic only
+		Assert.assertTrue(VarrockHeraldPlugin.shouldTakeScreenshot(DropTier.MYTHIC, DropTier.MYTHIC));
+		Assert.assertTrue(VarrockHeraldPlugin.shouldTakeScreenshot(DropTier.PET_UNTRADEABLE, DropTier.MYTHIC));
+		Assert.assertFalse(VarrockHeraldPlugin.shouldTakeScreenshot(DropTier.LEGENDARY, DropTier.MYTHIC));
+		Assert.assertTrue(VarrockHeraldPlugin.shouldTakeScreenshot(DropTier.PET_UNTRADEABLE, DropTier.PET_UNTRADEABLE));
+		Assert.assertFalse(VarrockHeraldPlugin.shouldTakeScreenshot(DropTier.MYTHIC, DropTier.PET_UNTRADEABLE));
+		Assert.assertTrue(VarrockHeraldPlugin.shouldTakeScreenshot(DropTier.LEGENDARY, DropTier.LEGENDARY));
+	}
+
+	private static VarrockHeraldPlugin.PendingDrop pending(
+		String source,
+		String name,
+		long value,
+		DropTier tier,
+		boolean pet,
+		boolean wishListed
+	)
+	{
+		return new VarrockHeraldPlugin.PendingDrop(
+			source,
+			new HeraldEdition.FeaturedDrop(1, name, 1, value, tier, pet || tier == DropTier.PET_UNTRADEABLE, pet, wishListed, null),
+			false
+		);
 	}
 
 	private static void assertRate(String source, String item, String expectedDisplay)

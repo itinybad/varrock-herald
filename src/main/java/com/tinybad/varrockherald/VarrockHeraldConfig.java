@@ -28,7 +28,8 @@ public interface VarrockHeraldConfig extends Config
 	@ConfigSection(
 		name = "Portrait Poses",
 		description = "Choose the character pose for each drop tier (or current live pose / custom animation ID & frame).",
-		position = 2
+		position = 2,
+		closedByDefault = true
 	)
 	String posesSection = "poses";
 
@@ -57,10 +58,11 @@ public interface VarrockHeraldConfig extends Config
 	// VALUE THRESHOLDS
 	// ========================
 
+	@Range(min = 0)
 	@ConfigItem(
 		keyName = "rareThreshold",
 		name = "Rare Threshold (GP)",
-		description = "Minimum value in GP for Rare (Blue Newsprint) edition. Set 0 to disable Rare tier.",
+		description = "Minimum value in GP for Rare (Blue Newsprint) edition. Set 0 to disable.",
 		section = thresholdsSection,
 		position = 0
 	)
@@ -69,10 +71,11 @@ public interface VarrockHeraldConfig extends Config
 		return 100_000;
 	}
 
+	@Range(min = 0)
 	@ConfigItem(
 		keyName = "epicThreshold",
 		name = "Epic Threshold (GP)",
-		description = "Minimum value in GP for Epic (Purple Feature) edition.",
+		description = "Minimum value in GP for Epic (Purple Feature) edition. Set 0 to disable.",
 		section = thresholdsSection,
 		position = 1
 	)
@@ -81,10 +84,11 @@ public interface VarrockHeraldConfig extends Config
 		return 1_000_000;
 	}
 
+	@Range(min = 0)
 	@ConfigItem(
 		keyName = "legendaryThreshold",
 		name = "Legendary Threshold (GP)",
-		description = "Minimum value in GP for Legendary (Golden Shimmer) edition.",
+		description = "Minimum value in GP for Legendary (Golden Shimmer) edition. Set 0 to disable.",
 		section = thresholdsSection,
 		position = 2
 	)
@@ -93,10 +97,11 @@ public interface VarrockHeraldConfig extends Config
 		return 10_000_000;
 	}
 
+	@Range(min = 0)
 	@ConfigItem(
 		keyName = "mythicThreshold",
 		name = "Mythic Threshold (GP)",
-		description = "Minimum value in GP for Mythic (Obsidian-Gold Collector's) edition.",
+		description = "Minimum value in GP for Mythic (Obsidian-Gold Collector's) edition. Set 0 to disable.",
 		section = thresholdsSection,
 		position = 3
 	)
@@ -127,6 +132,47 @@ public interface VarrockHeraldConfig extends Config
 	default boolean fallbackToHighAlch()
 	{
 		return true;
+	}
+
+	enum DoubleEditionMinTier
+	{
+		RARE("Any Qualified (Rare+)", DropTier.RARE.getIntensity()),
+		EPIC("Epic+ / Pet & Relic", DropTier.EPIC.getIntensity()),
+		LEGENDARY("Legendary+ / Pet & Relic", DropTier.LEGENDARY.getIntensity()),
+		MYTHIC("Mythic / Pet & Relic", DropTier.MYTHIC.getIntensity()),
+		OFF("Off (Single Only)", Integer.MAX_VALUE);
+
+		private final String label;
+		private final int minIntensity;
+
+		DoubleEditionMinTier(String label, int minIntensity)
+		{
+			this.label = label;
+			this.minIntensity = minIntensity;
+		}
+
+		public int getMinIntensity()
+		{
+			return minIntensity;
+		}
+
+		@Override
+		public String toString()
+		{
+			return label;
+		}
+	}
+
+	@ConfigItem(
+		keyName = "doubleEditionMinTier",
+		name = "Double Edition Min Tier",
+		description = "Minimum tier BOTH simultaneous drops must meet to trigger a Double Jackpot special edition (Pets & Rare Untradeables always qualify when enabled). Lower-tier side loot from the same kill will not hijack or spam extra popups.",
+		section = thresholdsSection,
+		position = 6
+	)
+	default DoubleEditionMinTier doubleEditionMinTier()
+	{
+		return DoubleEditionMinTier.LEGENDARY;
 	}
 
 	// ========================
@@ -187,7 +233,7 @@ public interface VarrockHeraldConfig extends Config
 
 	@ConfigItem(
 		keyName = "rareEmote",
-		name = "Rare (100k+) Pose",
+		name = "Rare Pose",
 		description = "Character pose for Rare drops.",
 		section = posesSection,
 		position = 0
@@ -199,7 +245,7 @@ public interface VarrockHeraldConfig extends Config
 
 	@ConfigItem(
 		keyName = "epicEmote",
-		name = "Epic (1M+) Pose",
+		name = "Epic Pose",
 		description = "Character pose for Epic drops.",
 		section = posesSection,
 		position = 1
@@ -211,7 +257,7 @@ public interface VarrockHeraldConfig extends Config
 
 	@ConfigItem(
 		keyName = "legendaryEmote",
-		name = "Legendary (10M+) Pose",
+		name = "Legendary Pose",
 		description = "Character pose for Legendary drops.",
 		section = posesSection,
 		position = 2
@@ -223,7 +269,7 @@ public interface VarrockHeraldConfig extends Config
 
 	@ConfigItem(
 		keyName = "mythicEmote",
-		name = "Mythic (100M+) Pose",
+		name = "Mythic Pose",
 		description = "Character pose for Mythic drops.",
 		section = posesSection,
 		position = 3

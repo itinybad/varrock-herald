@@ -9,6 +9,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -16,8 +17,7 @@ import java.util.Set;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.inject.Inject;
 import lombok.extern.slf4j.Slf4j;
 import net.runelite.api.ChatMessageType;
@@ -32,10 +32,7 @@ import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.CommandExecuted;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.HitsplatApplied;
-import net.runelite.api.gameval.InterfaceID;
-import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.gameval.VarbitID;
-import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.chat.ChatMessageManager;
 import net.runelite.client.chat.QueuedMessage;
@@ -58,7 +55,6 @@ import net.runelite.client.ui.overlay.OverlayManager;
 import net.runelite.client.util.ImageCapture;
 import net.runelite.client.util.ImageUtil;
 import net.runelite.client.util.Text;
-import net.runelite.http.api.item.ItemPrice;
 
 @Slf4j
 @PluginDescriptor(
@@ -69,47 +65,9 @@ import net.runelite.http.api.item.ItemPrice;
 )
 public class VarrockHeraldPlugin extends Plugin
 {
-	private static final String COLLECTION_LOG_NOTIFICATION_TITLE = "Collection log";
-	private static final String COLLECTION_LOG_NEW_ITEM_PREFIX = "New item:";
-	private static final int[] NATIVE_POPUP_PAINT_COMPONENTS = {
-		InterfaceID.NotificationDisplay.BACKGROUND,
-		InterfaceID.NotificationDisplay.FRAME,
-		InterfaceID.NotificationDisplay.TITLE,
-		InterfaceID.NotificationDisplay.TITLE_TEXT,
-		InterfaceID.NotificationDisplay.MAIN,
-		InterfaceID.NotificationDisplay.MAIN_TEXT
-	};
-
-	// Chat message regexes for KC, Collection Log & Untradeables (covers Raids, Minigames, Bosses & Clues)
-	private static final Pattern KC_PREFIX_PATTERN = Pattern.compile(
-		"Your (?:completed|subdued) (.+?) (?:count|score) is:? ([\\d,]+)\\.?",
-		Pattern.CASE_INSENSITIVE
-	);
-	private static final Pattern KC_STANDARD_PATTERN = Pattern.compile(
-		"Your (.+?) (?:kill|chest|completion|harvest|lap|success) (?:count|score) is:? ([\\d,]+)\\.?",
-		Pattern.CASE_INSENSITIVE
-	);
-	private static final Pattern KC_GENERIC_PATTERN = Pattern.compile(
-		"Your (.+?) count is:? ([\\d,]+)\\.?",
-		Pattern.CASE_INSENSITIVE
-	);
-	private static final Pattern CLUE_KC_PATTERN = Pattern.compile(
-		"You have completed ([\\d,]+) (\\w+) Treasure Trails\\.",
-		Pattern.CASE_INSENSITIVE
-	);
-	private static final Pattern GOTR_KC_PATTERN = Pattern.compile(
-		"Amount of rifts you have closed:? ([\\d,]+)\\.?",
-		Pattern.CASE_INSENSITIVE
-	);
-	private static final Pattern NEW_CLOG_PATTERN = Pattern.compile(
-		"New item added to your collection log: (.+)",
-		Pattern.CASE_INSENSITIVE
-	);
-
 	private static final String ORIGIN_LOOT_RECEIVED = "LOOT";
 	private static final String ORIGIN_NPC_LOOT = "NPC";
 	private static final String ORIGIN_SERVER_NPC_LOOT = "SERVER_NPC";
-	private static final long BOSS_SOURCE_TTL_MS = 10_000L;
 	private static final long SAFE_EXIT_DELAY_MS = 1200L;
 	private static final int MAX_DEFERRED_WILDERNESS_EDITIONS = 15;
 
@@ -172,22 +130,17 @@ public class VarrockHeraldPlugin extends Plugin
 	private volatile VarrockHeraldPanel panel;
 	private NavigationButton navButton;
 
-	// Recent KC & CLog correlation caches (owned by ClientThread)
-	private final Map<String, Integer> recentKcBySource = new HashMap<>();
-	private final Map<String, Long> recentNewClogItems = new HashMap<>();
-	private final Map<String, Long> celebratedClogItems = new HashMap<>();
+	// ClientThread-owned collaborators & session state
+	private KillCountTracker killCountTracker;
+	private ClogPopupSuppressor clogSuppressor;
 	private final Map<String, DedupEntry> dedupLootKeys = new HashMap<>();
 	private final List<HeraldEdition> deferredWildernessEditions = new ArrayList<>();
 	private long safeExitDetectedMs = 0L;
-	private String lastKnownBossSource = "Gielinor";
-	private long lastBossSourceMs = 0L;
-	private long lastLootOrKcMs = 0L;
-	private volatile String lastEvaluatedClogMain = null;
-	private boolean lastEvaluatedClogShouldHide = false;
-	private boolean nativePopupHiddenByUs = false;
 	private volatile boolean running = false;
+	private final AtomicInteger sessionGeneration = new AtomicInteger(0);
 
 	// 350ms batch buffer so simultaneous drops (e.g. Tbow + Olmlet or Barrows double chest) become a Double Edition!
+	private final Object batchLock = new Object();
 	private final List<PendingDrop> pendingBatch = new ArrayList<>();
 	private ScheduledFuture<?> batchFlushFuture;
 	private boolean pendingPetChat = false;
@@ -203,6 +156,16 @@ public class VarrockHeraldPlugin extends Plugin
 	protected void startUp()
 	{
 		running = true;
+		int gen = sessionGeneration.incrementAndGet();
+		killCountTracker = new KillCountTracker(configManager);
+		clogSuppressor = new ClogPopupSuppressor(client, itemManager, config, filterStore);
+		clientThread.invokeLater(() ->
+		{
+			if (sessionGeneration.get() == gen)
+			{
+				resetClientThreadSessionState();
+			}
+		});
 		try
 		{
 			soundPlayer.setCustomSoundsDir(getPluginDirectory().joinSegment("sounds"));
@@ -246,6 +209,7 @@ public class VarrockHeraldPlugin extends Plugin
 	protected void shutDown()
 	{
 		running = false;
+		int gen = sessionGeneration.incrementAndGet();
 		soundPlayer.setCustomSoundsDir(null);
 		cancelPendingBatch();
 		overlay.setScreenshotCallback(null);
@@ -257,24 +221,33 @@ public class VarrockHeraldPlugin extends Plugin
 			navButton = null;
 		}
 		panel = null;
-		lastEvaluatedClogMain = null;
+		ClogPopupSuppressor suppressorSnapshot = clogSuppressor;
 		clientThread.invokeLater(() ->
 		{
-			restoreNativePopupIfHidden();
-			if (!running)
+			if (suppressorSnapshot != null)
 			{
-				lastLootOrKcMs = 0L;
-				lastBossSourceMs = 0L;
-				lastEvaluatedClogShouldHide = false;
-				lastKnownBossSource = "Gielinor";
-				recentKcBySource.clear();
-				recentNewClogItems.clear();
-				celebratedClogItems.clear();
-				dedupLootKeys.clear();
-				deferredWildernessEditions.clear();
-				safeExitDetectedMs = 0L;
+				suppressorSnapshot.restoreNativePopupIfHidden();
+			}
+			if (sessionGeneration.get() == gen)
+			{
+				resetClientThreadSessionState();
 			}
 		});
+	}
+
+	private void resetClientThreadSessionState()
+	{
+		if (killCountTracker != null)
+		{
+			killCountTracker.reset();
+		}
+		if (clogSuppressor != null)
+		{
+			clogSuppressor.reset();
+		}
+		dedupLootKeys.clear();
+		deferredWildernessEditions.clear();
+		safeExitDetectedMs = 0L;
 	}
 
 	@Subscribe
@@ -286,11 +259,8 @@ public class VarrockHeraldPlugin extends Plugin
 	@Subscribe
 	public void onRuneScapeProfileChanged(RuneScapeProfileChanged event)
 	{
-		clientThread.invokeLater(() ->
-		{
-			deferredWildernessEditions.clear();
-			safeExitDetectedMs = 0L;
-		});
+		cancelPendingBatch();
+		clientThread.invokeLater(this::resetClientThreadSessionState);
 		reloadProfileStores();
 	}
 
@@ -312,7 +282,11 @@ public class VarrockHeraldPlugin extends Plugin
 		{
 			return;
 		}
-		lastEvaluatedClogMain = null;
+		ClogPopupSuppressor suppressor = clogSuppressor;
+		if (suppressor != null)
+		{
+			clientThread.invokeLater(suppressor::invalidateCache);
+		}
 		VarrockHeraldPanel p = panel;
 		if (p == null)
 		{
@@ -377,7 +351,6 @@ public class VarrockHeraldPlugin extends Plugin
 						if (p != null)
 						{
 							p.showSearchHint("Added to Whitelist: " + name, new Color(0x4A, 0xDE, 0x80));
-							p.rebuildItemsTab();
 						}
 					}
 					else
@@ -386,7 +359,6 @@ public class VarrockHeraldPlugin extends Plugin
 						if (p != null)
 						{
 							p.showSearchHint("Added to Blacklist: " + name, new Color(0xFB, 0x71, 0x85));
-							p.rebuildItemsTab();
 						}
 					}
 				}))
@@ -406,8 +378,8 @@ public class VarrockHeraldPlugin extends Plugin
 			return;
 		}
 		String source = event.getName() != null ? event.getName() : "Gielinor";
-		recordBossSource(source);
-		lastLootOrKcMs = System.currentTimeMillis();
+		killCountTracker.recordBossSource(source);
+		clogSuppressor.markLootOrKcActivity();
 		processItemStacks(source, event.getItems(), ORIGIN_LOOT_RECEIVED);
 	}
 
@@ -421,8 +393,8 @@ public class VarrockHeraldPlugin extends Plugin
 		String source = event.getNpc() != null && event.getNpc().getName() != null
 			? event.getNpc().getName()
 			: "Monster";
-		recordBossSource(source);
-		lastLootOrKcMs = System.currentTimeMillis();
+		killCountTracker.recordBossSource(source);
+		clogSuppressor.markLootOrKcActivity();
 		processItemStacks(source, event.getItems(), ORIGIN_NPC_LOOT);
 	}
 
@@ -436,8 +408,8 @@ public class VarrockHeraldPlugin extends Plugin
 		String source = event.getComposition() != null && event.getComposition().getName() != null
 			? event.getComposition().getName()
 			: "Monster";
-		recordBossSource(source);
-		lastLootOrKcMs = System.currentTimeMillis();
+		killCountTracker.recordBossSource(source);
+		clogSuppressor.markLootOrKcActivity();
 		processItemStacks(source, event.getItems(), ORIGIN_SERVER_NPC_LOOT);
 	}
 
@@ -454,107 +426,31 @@ public class VarrockHeraldPlugin extends Plugin
 		String clean = Text.removeTags(event.getMessage());
 
 		// 1. Track Boss / Raid / Minigame / Clue Kill Count
-		if (tryRecordKillCount(clean))
+		if (killCountTracker.recordKillCountFromChat(clean))
 		{
-			lastLootOrKcMs = System.currentTimeMillis();
-		}
-		else
-		{
-			Matcher clueMatcher = CLUE_KC_PATTERN.matcher(clean);
-			if (clueMatcher.find())
-			{
-				int kc = parseIntSafe(clueMatcher.group(1));
-				String clueTier = clueMatcher.group(2).trim();
-				if (kc > 0)
-				{
-					String key = ("clue scroll (" + clueTier + ")").toLowerCase(Locale.ROOT);
-					recentKcBySource.put(key, kc);
-					recordBossSource("Clue Scroll (" + clueTier + ")");
-					lastLootOrKcMs = System.currentTimeMillis();
-				}
-			}
+			clogSuppressor.markLootOrKcActivity();
 		}
 
 		// 2. Track New Collection Log unlock
-		Matcher clogMatcher = NEW_CLOG_PATTERN.matcher(clean);
-		if (clogMatcher.find())
+		if (killCountTracker.recordNewClogFromChat(clean))
 		{
-			String itemName = clogMatcher.group(1).trim().toLowerCase(Locale.ROOT);
-			recentNewClogItems.put(itemName, System.currentTimeMillis());
-			lastEvaluatedClogMain = null;
+			clogSuppressor.invalidateCache();
 		}
 
 		// 3. Detect Pet Drop Broadcast (correlated inside 350ms batch to resolve real Pet ID, Whitelist & prevent duplicates!)
 		if (RareUntradeables.isPetChatMessage(clean))
 		{
-			lastEvaluatedClogMain = null;
-			stagePendingPetChat(getFreshBossSource("Gielinor"));
+			clogSuppressor.invalidateCache();
+			stagePendingPetChat(killCountTracker.getFreshBossSource("Gielinor"));
 		}
 	}
 
 	@Subscribe
 	public void onBeforeRender(BeforeRender event)
 	{
-		int stage = client.getVarcIntValue(VarClientID.NOTIFICATION_STAGE);
-		if (stage == 0)
+		if (clogSuppressor != null)
 		{
-			// Notification is idle; ensure any previously hidden static paint widgets are restored once
-			restoreNativePopupIfHidden();
-			lastEvaluatedClogMain = null;
-			return;
-		}
-
-		if (!config.suppressNativeClogPopup())
-		{
-			restoreNativePopupIfHidden();
-			return;
-		}
-
-		if (isInWilderness())
-		{
-			VarrockHeraldConfig.WildernessMode mode = config.wildernessMode();
-			if (mode == VarrockHeraldConfig.WildernessMode.DELAY_UNTIL_SAFE
-				|| mode == VarrockHeraldConfig.WildernessMode.ARCHIVE_ONLY)
-			{
-				restoreNativePopupIfHidden();
-				return;
-			}
-		}
-
-		String title = client.getVarcStrValue(VarClientID.NOTIFICATION_TITLE);
-		if (!COLLECTION_LOG_NOTIFICATION_TITLE.equalsIgnoreCase(title))
-		{
-			restoreNativePopupIfHidden();
-			return;
-		}
-
-		String mainText = client.getVarcStrValue(VarClientID.NOTIFICATION_MAIN);
-		if (mainText == null || mainText.isBlank())
-		{
-			restoreNativePopupIfHidden();
-			return;
-		}
-
-		boolean shouldHide;
-		if (mainText.equals(lastEvaluatedClogMain))
-		{
-			shouldHide = lastEvaluatedClogShouldHide;
-		}
-		else
-		{
-			shouldHide = shouldSuppressClogNotification(mainText);
-			lastEvaluatedClogMain = mainText;
-			lastEvaluatedClogShouldHide = shouldHide;
-		}
-
-		if (shouldHide)
-		{
-			setNativePopupPaintHidden(true);
-			nativePopupHiddenByUs = true;
-		}
-		else
-		{
-			restoreNativePopupIfHidden();
+			clogSuppressor.onBeforeRender(isInWilderness());
 		}
 	}
 
@@ -564,8 +460,8 @@ public class VarrockHeraldPlugin extends Plugin
 		// Expire stale dedup & CLog correlation entries
 		long now = System.currentTimeMillis();
 		dedupLootKeys.entrySet().removeIf(e -> now - e.getValue().timestampMs > 5000L);
-		recentNewClogItems.entrySet().removeIf(e -> now - e.getValue() > 10_000L);
-		celebratedClogItems.entrySet().removeIf(e -> now - e.getValue() > 12_000L);
+		killCountTracker.expireStale(now);
+		clogSuppressor.expireStale(now);
 
 		// Deliver held Wilderness editions once the player is safely outside the Wilderness
 		if (!deferredWildernessEditions.isEmpty() && client.getGameState() == GameState.LOGGED_IN)
@@ -664,8 +560,8 @@ public class VarrockHeraldPlugin extends Plugin
 			merged.merge(canonId, s.getQuantity(), Integer::sum);
 		}
 
-		Set<String> whitelist = RareUntradeables.parseCustomList(config.customWhitelist());
-		Set<String> blacklist = RareUntradeables.parseCustomList(config.customBlacklist());
+		Set<String> whitelist = filterStore.getParsedWhitelist();
+		Set<String> blacklist = filterStore.getParsedBlacklist();
 
 		for (Map.Entry<Integer, Integer> entry : merged.entrySet())
 		{
@@ -686,39 +582,23 @@ public class VarrockHeraldPlugin extends Plugin
 			ItemComposition comp = itemManager.getItemComposition(itemId);
 			String itemName = comp != null && comp.getName() != null ? comp.getName() : ("Item #" + itemId);
 
-			if (RareUntradeables.matchesCustomList(itemName, itemId, blacklist))
-			{
-				continue;
-			}
-
 			boolean untradeable = comp != null && !comp.isTradeable();
-			long unitGe = itemManager.getItemPrice(itemId);
-			long unitPrice = unitGe;
+			long unitPrice = itemManager.getItemPrice(itemId);
 			if (unitPrice <= 0 && config.fallbackToHighAlch() && comp != null)
 			{
 				unitPrice = comp.getHaPrice();
 			}
 			long evalValue = config.useStackValue() ? unitPrice * qty : unitPrice;
 
-			boolean isWhitelisted = RareUntradeables.matchesCustomList(itemName, itemId, whitelist);
-			boolean isPetItem = RareUntradeables.isKnownPetName(itemName);
-			if (isPetItem && !config.enablePets() && !isWhitelisted)
-			{
-				continue;
-			}
-			boolean isCuratedRare = !isPetItem
-				&& config.enableRareUntradeables()
-				&& RareUntradeables.isCuratedRareUntradeable(itemName);
-
-			DropTier tier = isPetItem
-				? DropTier.PET_UNTRADEABLE
-				: classifyDrop(evalValue, isCuratedRare, isWhitelisted);
+			DropTier tier = evaluateDropTier(config, itemName, itemId, evalValue, whitelist, blacklist);
 			if (tier == null)
 			{
 				continue;
 			}
 
-			boolean isClog = consumeNewClogFlag(itemName);
+			boolean isWhitelisted = RareUntradeables.matchesCustomList(itemName, itemId, whitelist);
+			boolean isPetItem = RareUntradeables.isKnownPetName(itemName);
+			boolean isClog = killCountTracker.consumeNewClogFlag(itemName);
 			HeraldEdition.FeaturedDrop drop = new HeraldEdition.FeaturedDrop(
 				itemId,
 				itemName,
@@ -734,25 +614,45 @@ public class VarrockHeraldPlugin extends Plugin
 		}
 	}
 
-	private DropTier classifyDrop(long value, boolean isRareUntradeable, boolean isWhitelisted)
+	static DropTier evaluateDropTier(
+		VarrockHeraldConfig cfg,
+		String itemName,
+		int itemId,
+		long evalValue,
+		Set<String> whitelist,
+		Set<String> blacklist
+	)
 	{
-		if (config.mythicThreshold() > 0 && value >= config.mythicThreshold())
+		if (RareUntradeables.matchesCustomList(itemName, itemId, blacklist))
+		{
+			return null;
+		}
+		boolean isWhitelisted = RareUntradeables.matchesCustomList(itemName, itemId, whitelist);
+		boolean isPetItem = RareUntradeables.isKnownPetName(itemName);
+		if (isPetItem)
+		{
+			return (cfg.enablePets() || isWhitelisted) ? DropTier.PET_UNTRADEABLE : null;
+		}
+		boolean isCuratedRare = cfg.enableRareUntradeables()
+			&& RareUntradeables.isCuratedRareUntradeable(itemName);
+
+		if (cfg.mythicThreshold() > 0 && evalValue >= cfg.mythicThreshold())
 		{
 			return DropTier.MYTHIC;
 		}
-		if (isRareUntradeable)
+		if (isCuratedRare)
 		{
 			return DropTier.PET_UNTRADEABLE;
 		}
-		if (config.legendaryThreshold() > 0 && value >= config.legendaryThreshold())
+		if (cfg.legendaryThreshold() > 0 && evalValue >= cfg.legendaryThreshold())
 		{
 			return DropTier.LEGENDARY;
 		}
-		if (config.epicThreshold() > 0 && value >= config.epicThreshold())
+		if (cfg.epicThreshold() > 0 && evalValue >= cfg.epicThreshold())
 		{
 			return DropTier.EPIC;
 		}
-		if (config.rareThreshold() > 0 && value >= config.rareThreshold())
+		if (cfg.rareThreshold() > 0 && evalValue >= cfg.rareThreshold())
 		{
 			return DropTier.RARE;
 		}
@@ -763,21 +663,27 @@ public class VarrockHeraldPlugin extends Plugin
 		return null;
 	}
 
-	private synchronized void stageDrop(String source, HeraldEdition.FeaturedDrop drop, boolean newClog)
+	private void stageDrop(String source, HeraldEdition.FeaturedDrop drop, boolean newClog)
 	{
-		pendingBatch.add(new PendingDrop(source, drop, newClog));
-		markCelebratedItem(drop.getItemName());
-		scheduleBatchFlush();
+		clogSuppressor.markCelebrated(drop.getItemName());
+		synchronized (batchLock)
+		{
+			pendingBatch.add(new PendingDrop(source, drop, newClog));
+			scheduleBatchFlushLocked();
+		}
 	}
 
-	private synchronized void stagePendingPetChat(String source)
+	private void stagePendingPetChat(String source)
 	{
-		pendingPetChat = true;
-		pendingPetChatSource = source;
-		scheduleBatchFlush();
+		synchronized (batchLock)
+		{
+			pendingPetChat = true;
+			pendingPetChatSource = source;
+			scheduleBatchFlushLocked();
+		}
 	}
 
-	private void scheduleBatchFlush()
+	private void scheduleBatchFlushLocked()
 	{
 		if (batchFlushFuture != null && !batchFlushFuture.isDone())
 		{
@@ -788,7 +694,7 @@ public class VarrockHeraldPlugin extends Plugin
 
 	private void cancelPendingBatch()
 	{
-		synchronized (this)
+		synchronized (batchLock)
 		{
 			if (batchFlushFuture != null)
 			{
@@ -810,7 +716,7 @@ public class VarrockHeraldPlugin extends Plugin
 		List<PendingDrop> batch;
 		boolean hadPetChat;
 		String petChatSource;
-		synchronized (this)
+		synchronized (batchLock)
 		{
 			batch = new ArrayList<>(pendingBatch);
 			pendingBatch.clear();
@@ -841,9 +747,9 @@ public class VarrockHeraldPlugin extends Plugin
 				{
 					String fallbackSrc = petChatSource != null && !"Gielinor".equals(petChatSource)
 						? petChatSource
-						: getFreshBossSource("Gielinor");
+						: killCountTracker.getFreshBossSource("Gielinor");
 					String src = !batch.isEmpty() ? batch.get(0).source : fallbackSrc;
-					RareUntradeables.PetInfo petInfo = resolveRecentClogPet();
+					RareUntradeables.PetInfo petInfo = killCountTracker.resolveRecentClogPet();
 					if (petInfo != null && RareUntradeables.isSkillingPet(petInfo.getName()))
 					{
 						src = "Skilling";
@@ -854,13 +760,13 @@ public class VarrockHeraldPlugin extends Plugin
 					}
 					int petId = petInfo != null ? petInfo.getItemId() : PREVIEW_OLMLET;
 					String petName = petInfo != null ? petInfo.getName() : "Rare Pet Drop";
-					Set<String> blacklist = RareUntradeables.parseCustomList(config.customBlacklist());
-					Set<String> whitelist = RareUntradeables.parseCustomList(config.customWhitelist());
+					Set<String> blacklist = filterStore.getParsedBlacklist();
+					Set<String> whitelist = filterStore.getParsedWhitelist();
 					boolean isWhitelisted = RareUntradeables.matchesCustomList(petName, petId, whitelist);
 					if ((config.enablePets() || isWhitelisted)
 						&& !RareUntradeables.matchesCustomList(petName, petId, blacklist))
 					{
-						boolean petClog = consumeNewClogFlag(petName);
+						boolean petClog = killCountTracker.consumeNewClogFlag(petName);
 						HeraldEdition.FeaturedDrop petDrop = new HeraldEdition.FeaturedDrop(
 							petId,
 							petName,
@@ -882,40 +788,135 @@ public class VarrockHeraldPlugin extends Plugin
 				return;
 			}
 
-			batch.sort(Comparator
-				.comparingInt((PendingDrop p) -> p.drop.getTier().getIntensity()).reversed()
-				.thenComparing(Comparator.comparingLong((PendingDrop p) -> p.drop.getTotalValue()).reversed()));
+			List<List<PendingDrop>> plannedEditions = planBatchEditions(batch, config.doubleEditionMinTier());
+			Set<String> publishedKeys = new HashSet<>();
+			for (List<PendingDrop> group : plannedEditions)
+			{
+				for (PendingDrop p : group)
+				{
+					if (p.drop.getItemName() != null)
+					{
+						publishedKeys.add(p.drop.getItemName().trim().toLowerCase(Locale.ROOT));
+					}
+				}
+			}
+			long flushNow = System.currentTimeMillis();
+			for (PendingDrop p : batch)
+			{
+				String name = p.drop.getItemName();
+				if (name != null)
+				{
+					String key = name.trim().toLowerCase(Locale.ROOT);
+					if (!publishedKeys.contains(key))
+					{
+						clogSuppressor.markSkipped(name, flushNow);
+					}
+				}
+			}
 
 			String playerName = getLocalPlayerName();
 			int accountType = getLocalAccountType();
 
-			// If 2+ drops arrived in the same kill/chest, pair the top 2 into a Double Jackpot Edition!
-			if (batch.size() >= 2)
+			for (List<PendingDrop> group : plannedEditions)
 			{
-				PendingDrop first = batch.get(0);
-				PendingDrop second = batch.get(1);
-				boolean anyClog = first.newClog || second.newClog
-					|| consumeNewClogFlag(first.drop.getItemName())
-					|| consumeNewClogFlag(second.drop.getItemName());
-				int kc = resolveKillCount(first.source);
-				List<HeraldEdition.FeaturedDrop> pair = List.of(first.drop, second.drop);
-				publishRealEdition(playerName, accountType, first.source, kc, anyClog, pair);
-
-				for (int i = 2; i < batch.size(); i++)
+				if (group.size() >= 2)
 				{
-					PendingDrop extra = batch.get(i);
-					boolean extraClog = extra.newClog || consumeNewClogFlag(extra.drop.getItemName());
-					publishRealEdition(playerName, accountType, extra.source, resolveKillCount(extra.source), extraClog, Collections.singletonList(extra.drop));
+					PendingDrop first = group.get(0);
+					PendingDrop second = group.get(1);
+					boolean firstClog = killCountTracker.consumeNewClogFlag(first.drop.getItemName());
+					boolean secondClog = killCountTracker.consumeNewClogFlag(second.drop.getItemName());
+					boolean anyClog = first.newClog || second.newClog || firstClog || secondClog;
+					int kc = killCountTracker.resolveKillCount(first.source);
+					List<HeraldEdition.FeaturedDrop> pair = List.of(first.drop, second.drop);
+					publishRealEdition(playerName, accountType, first.source, kc, anyClog, pair);
+				}
+				else if (group.size() == 1)
+				{
+					PendingDrop only = group.get(0);
+					boolean clog = killCountTracker.consumeNewClogFlag(only.drop.getItemName()) || only.newClog;
+					int kc = killCountTracker.resolveKillCount(only.source);
+					publishRealEdition(playerName, accountType, only.source, kc, clog, Collections.singletonList(only.drop));
 				}
 			}
-			else
-			{
-				PendingDrop only = batch.get(0);
-				boolean clog = only.newClog || consumeNewClogFlag(only.drop.getItemName());
-				int kc = resolveKillCount(only.source);
-				publishRealEdition(playerName, accountType, only.source, kc, clog, Collections.singletonList(only.drop));
-			}
 		});
+	}
+
+	static List<List<PendingDrop>> planBatchEditions(
+		List<PendingDrop> batch,
+		VarrockHeraldConfig.DoubleEditionMinTier doubleMinTier
+	)
+	{
+		if (batch == null || batch.isEmpty())
+		{
+			return Collections.emptyList();
+		}
+
+		List<PendingDrop> sorted = new ArrayList<>(batch);
+		sorted.sort(Comparator
+			.comparingInt((PendingDrop p) -> p.drop.getTier().getIntensity()).reversed()
+			.thenComparing(Comparator.comparingInt(VarrockHeraldPlugin::topTierTieBreaker).reversed())
+			.thenComparing(Comparator.comparing((PendingDrop p) -> p.drop.isWishListed()).reversed())
+			.thenComparing(Comparator.comparingLong((PendingDrop p) -> p.drop.getTotalValue()).reversed()));
+
+		VarrockHeraldConfig.DoubleEditionMinTier effectiveMin = doubleMinTier != null
+			? doubleMinTier
+			: VarrockHeraldConfig.DoubleEditionMinTier.LEGENDARY;
+
+		List<List<PendingDrop>> editions = new ArrayList<>();
+		if (effectiveMin == VarrockHeraldConfig.DoubleEditionMinTier.OFF)
+		{
+			editions.add(Collections.singletonList(sorted.get(0)));
+			// Never silently swallow a simultaneous Legendary+, Mythic, or Pet/Relic when Double mode is disabled
+			for (int i = 1; i < sorted.size(); i++)
+			{
+				PendingDrop extra = sorted.get(i);
+				if (extra.drop.getTier().getIntensity() >= DropTier.LEGENDARY.getIntensity())
+				{
+					editions.add(Collections.singletonList(extra));
+				}
+			}
+			return editions;
+		}
+
+		int minIntensity = effectiveMin.getMinIntensity();
+		List<PendingDrop> doubleEligible = new ArrayList<>();
+		for (PendingDrop p : sorted)
+		{
+			if (p.drop.getTier().getIntensity() >= minIntensity)
+			{
+				doubleEligible.add(p);
+			}
+		}
+
+		if (doubleEligible.size() >= 2)
+		{
+			editions.add(List.of(doubleEligible.get(0), doubleEligible.get(1)));
+			// Preserve genuine 3+ high-tier jackpots (e.g. triple unique or Raid unique + Pet) while ignoring low-tier side loot
+			for (int i = 2; i < doubleEligible.size(); i++)
+			{
+				editions.add(Collections.singletonList(doubleEligible.get(i)));
+			}
+		}
+		else
+		{
+			// Only publish the highest-tier / highest-value drop; ignore lower-tier side loot from the same kill
+			editions.add(Collections.singletonList(sorted.get(0)));
+		}
+
+		return editions;
+	}
+
+	private static int topTierTieBreaker(PendingDrop p)
+	{
+		if (p.drop.getTier() == DropTier.MYTHIC)
+		{
+			return 2;
+		}
+		if (p.drop.isPet())
+		{
+			return 1;
+		}
+		return 0;
 	}
 
 	private void publishRealEdition(
@@ -933,7 +934,7 @@ public class VarrockHeraldPlugin extends Plugin
 
 		for (HeraldEdition.FeaturedDrop d : drops)
 		{
-			markCelebratedItem(d.getItemName());
+			clogSuppressor.markCelebrated(d.getItemName());
 		}
 
 		historyStore.record(edition);
@@ -1171,20 +1172,7 @@ public class VarrockHeraldPlugin extends Plugin
 
 	private void handlePeakScreenshot(HeraldEdition edition)
 	{
-		if (!config.autoScreenshot())
-		{
-			return;
-		}
-		DropTier primary = edition.getPrimaryTier();
-		DropTier minTier = config.screenshotMinTier();
-		if (minTier == DropTier.MYTHIC)
-		{
-			if (primary != DropTier.MYTHIC)
-			{
-				return;
-			}
-		}
-		else if (primary.getIntensity() < minTier.getIntensity())
+		if (!config.autoScreenshot() || !shouldTakeScreenshot(edition.getPrimaryTier(), config.screenshotMinTier()))
 		{
 			return;
 		}
@@ -1200,6 +1188,19 @@ public class VarrockHeraldPlugin extends Plugin
 		{
 			log.debug("Failed to take silent Varrock Herald screenshot", ex);
 		}
+	}
+
+	static boolean shouldTakeScreenshot(DropTier primary, DropTier minTier)
+	{
+		if (primary == null || minTier == null)
+		{
+			return false;
+		}
+		if (minTier == DropTier.PET_UNTRADEABLE)
+		{
+			return primary == DropTier.PET_UNTRADEABLE;
+		}
+		return primary.getIntensity() >= minTier.getIntensity();
 	}
 
 	private void sendLocalChatAnnouncement(HeraldEdition edition, String suffix)
@@ -1289,274 +1290,9 @@ public class VarrockHeraldPlugin extends Plugin
 		}
 	}
 
-	private void recordBossSource(String source)
-	{
-		if (source != null && !source.isBlank())
-		{
-			lastKnownBossSource = source;
-			lastBossSourceMs = System.currentTimeMillis();
-		}
-	}
-
-	private String getFreshBossSource(String fallback)
-	{
-		if (lastKnownBossSource != null
-			&& !lastKnownBossSource.isBlank()
-			&& System.currentTimeMillis() - lastBossSourceMs <= BOSS_SOURCE_TTL_MS)
-		{
-			return lastKnownBossSource;
-		}
-		return fallback;
-	}
-
-	private boolean tryRecordKillCount(String clean)
-	{
-		String boss = null;
-		int kc = -1;
-
-		Matcher m = KC_PREFIX_PATTERN.matcher(clean);
-		if (m.find())
-		{
-			boss = m.group(1).trim();
-			kc = parseIntSafe(m.group(2));
-		}
-		else
-		{
-			m = KC_STANDARD_PATTERN.matcher(clean);
-			if (m.find())
-			{
-				boss = m.group(1).trim();
-				kc = parseIntSafe(m.group(2));
-				if (boss.equalsIgnoreCase("Lunar"))
-				{
-					boss = "Lunar Chest";
-				}
-			}
-			else
-			{
-				m = KC_GENERIC_PATTERN.matcher(clean);
-				if (m.find())
-				{
-					boss = m.group(1).trim();
-					kc = parseIntSafe(m.group(2));
-				}
-				else
-				{
-					m = GOTR_KC_PATTERN.matcher(clean);
-					if (m.find())
-					{
-						boss = "Guardians of the Rift";
-						kc = parseIntSafe(m.group(1));
-					}
-				}
-			}
-		}
-
-		if (boss != null && !boss.isBlank() && kc > 0)
-		{
-			String low = boss.toLowerCase(Locale.ROOT);
-			recentKcBySource.put(low, kc);
-			// Also store normalized raid base names so Challenge/Hard/Expert Mode match base Raid LootReceived names
-			if (low.startsWith("chambers of xeric"))
-			{
-				recentKcBySource.put("chambers of xeric", kc);
-			}
-			else if (low.startsWith("theatre of blood"))
-			{
-				recentKcBySource.put("theatre of blood", kc);
-			}
-			else if (low.startsWith("tombs of amascut"))
-			{
-				recentKcBySource.put("tombs of amascut", kc);
-			}
-			else if (low.equals("lunar chest"))
-			{
-				recentKcBySource.put("moons of peril", kc);
-			}
-			recordBossSource(boss);
-			return true;
-		}
-		return false;
-	}
-
-	private RareUntradeables.PetInfo resolveRecentClogPet()
-	{
-		long now = System.currentTimeMillis();
-		for (Map.Entry<String, Long> e : recentNewClogItems.entrySet())
-		{
-			if (now - e.getValue() < 6000L)
-			{
-				RareUntradeables.PetInfo pet = RareUntradeables.resolvePetByName(e.getKey());
-				if (pet != null)
-				{
-					return pet;
-				}
-			}
-		}
-		return null;
-	}
-
-	private boolean consumeNewClogFlag(String itemName)
-	{
-		if (itemName == null)
-		{
-			return false;
-		}
-		String key = itemName.trim().toLowerCase(Locale.ROOT);
-		Long ts = recentNewClogItems.get(key);
-		if (ts != null && System.currentTimeMillis() - ts < 6000L)
-		{
-			recentNewClogItems.remove(key);
-			return true;
-		}
-		return false;
-	}
-
-	private void markCelebratedItem(String itemName)
-	{
-		if (itemName == null || itemName.isBlank())
-		{
-			return;
-		}
-		celebratedClogItems.put(itemName.trim().toLowerCase(Locale.ROOT), System.currentTimeMillis());
-		lastEvaluatedClogMain = null;
-	}
-
 	static String extractClogNotificationItemName(String notificationMainText)
 	{
-		if (notificationMainText == null || notificationMainText.isBlank())
-		{
-			return null;
-		}
-		String stripped = Text.removeTags(notificationMainText).replace('\u00A0', ' ').trim();
-		if (!stripped.regionMatches(true, 0, COLLECTION_LOG_NEW_ITEM_PREFIX, 0, COLLECTION_LOG_NEW_ITEM_PREFIX.length()))
-		{
-			return null;
-		}
-		String itemName = stripped.substring(COLLECTION_LOG_NEW_ITEM_PREFIX.length()).trim();
-		return itemName.isEmpty() ? null : itemName;
-	}
-
-	private boolean shouldSuppressClogNotification(String mainText)
-	{
-		String itemName = extractClogNotificationItemName(mainText);
-		if (itemName == null)
-		{
-			return false;
-		}
-		String key = itemName.toLowerCase(Locale.ROOT);
-		Long celebratedAt = celebratedClogItems.get(key);
-		if (celebratedAt != null && System.currentTimeMillis() - celebratedAt < 10_000L)
-		{
-			return true;
-		}
-		return willClogItemTriggerHerald(itemName);
-	}
-
-	private boolean willClogItemTriggerHerald(String itemName)
-	{
-		Set<String> blacklist = RareUntradeables.parseCustomList(config.customBlacklist());
-		if (RareUntradeables.matchesCustomList(itemName, -1, blacklist))
-		{
-			return false;
-		}
-		Set<String> whitelist = RareUntradeables.parseCustomList(config.customWhitelist());
-
-		// Pets always celebrate via chat or loot (including skilling pets with no loot event)
-		RareUntradeables.PetInfo pet = RareUntradeables.resolvePetByName(itemName);
-		if (pet != null)
-		{
-			if (RareUntradeables.matchesCustomList(itemName, pet.getItemId(), blacklist))
-			{
-				return false;
-			}
-			boolean whitelisted = RareUntradeables.matchesCustomList(itemName, pet.getItemId(), whitelist);
-			return config.enablePets() || whitelisted;
-		}
-
-		// Non-pet CLogs only trigger Varrock Herald on actual loot/kill events (not shop purchases like MTA/Graceful)
-		if (System.currentTimeMillis() - lastLootOrKcMs > 3000L)
-		{
-			return false;
-		}
-
-		int matchedId = -1;
-		long evalValue = 0L;
-		List<ItemPrice> searchResults = itemManager.search(itemName);
-		if (searchResults != null)
-		{
-			for (ItemPrice result : searchResults)
-			{
-				if (result != null && result.getName() != null && result.getName().equalsIgnoreCase(itemName))
-				{
-					int canonId = itemManager.canonicalize(result.getId());
-					long price = itemManager.getItemPrice(canonId);
-					if (matchedId <= 0 || price > evalValue)
-					{
-						matchedId = canonId;
-						evalValue = price;
-					}
-				}
-			}
-		}
-		if (matchedId <= 0)
-		{
-			matchedId = filterStore.getCachedItemId(itemName);
-		}
-		if (matchedId > 0)
-		{
-			if (RareUntradeables.matchesCustomList(itemName, matchedId, blacklist))
-			{
-				return false;
-			}
-			if (evalValue <= 0 && config.fallbackToHighAlch())
-			{
-				ItemComposition comp = itemManager.getItemComposition(matchedId);
-				if (comp != null)
-				{
-					evalValue = comp.getHaPrice();
-				}
-			}
-		}
-
-		boolean isWhitelisted = RareUntradeables.matchesCustomList(itemName, matchedId, whitelist);
-		boolean isCuratedRare = config.enableRareUntradeables()
-			&& RareUntradeables.isCuratedRareUntradeable(itemName);
-		return classifyDrop(evalValue, isCuratedRare, isWhitelisted) != null;
-	}
-
-	private void restoreNativePopupIfHidden()
-	{
-		if (!nativePopupHiddenByUs)
-		{
-			return;
-		}
-		setNativePopupPaintHidden(false);
-		nativePopupHiddenByUs = false;
-	}
-
-	private void setNativePopupPaintHidden(boolean hidden)
-	{
-		for (int componentId : NATIVE_POPUP_PAINT_COMPONENTS)
-		{
-			Widget widget = client.getWidget(componentId);
-			if (widget == null)
-			{
-				continue;
-			}
-			widget.setHidden(hidden);
-			Widget[] children = widget.getDynamicChildren();
-			if (children != null)
-			{
-				for (Widget child : children)
-				{
-					if (child != null)
-					{
-						child.setHidden(hidden);
-					}
-				}
-			}
-		}
+		return ClogPopupSuppressor.extractClogNotificationItemName(notificationMainText);
 	}
 
 	private String getLocalPlayerName()
@@ -1581,60 +1317,6 @@ public class VarrockHeraldPlugin extends Plugin
 		}
 	}
 
-	private int resolveKillCount(String source)
-	{
-		if (source == null || source.isBlank())
-		{
-			return -1;
-		}
-		String key = source.trim().toLowerCase(Locale.ROOT);
-		int found = lookupKillCountKey(key);
-		if (found > 0)
-		{
-			return found;
-		}
-		String normalized = DropRates.normalizeSource(source);
-		if (!normalized.equals(key))
-		{
-			return lookupKillCountKey(normalized);
-		}
-		return -1;
-	}
-
-	private int lookupKillCountKey(String key)
-	{
-		Integer recent = recentKcBySource.get(key);
-		if (recent != null && recent > 0)
-		{
-			return recent;
-		}
-		// Fallback to RuneLite's built-in ChatCommands killcount storage
-		try
-		{
-			Integer stored = configManager.getRSProfileConfiguration("killcount", key, Integer.class);
-			if (stored != null && stored > 0)
-			{
-				return stored;
-			}
-		}
-		catch (Exception ignored)
-		{
-		}
-		return -1;
-	}
-
-	private static int parseIntSafe(String raw)
-	{
-		try
-		{
-			return Integer.parseInt(raw.replace(",", "").trim());
-		}
-		catch (NumberFormatException ex)
-		{
-			return -1;
-		}
-	}
-
 	private static final class DedupEntry
 	{
 		final String origin;
@@ -1647,7 +1329,7 @@ public class VarrockHeraldPlugin extends Plugin
 		}
 	}
 
-	private static final class PendingDrop
+	static final class PendingDrop
 	{
 		final String source;
 		final HeraldEdition.FeaturedDrop drop;

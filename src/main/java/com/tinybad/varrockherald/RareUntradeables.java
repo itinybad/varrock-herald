@@ -1,6 +1,5 @@
 package com.tinybad.varrockherald;
 
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -158,182 +157,26 @@ public final class RareUntradeables
 	}
 
 	/**
-	 * Curated OSRS rare untradeable drops (pets, boss heads, raid kits/dust/transmogs,
+	 * Curated OSRS rare untradeable drops (boss heads, raid kits/dust/transmogs,
 	 * mutagens, champion scrolls, rare keys, defenders, and notable untradeable uniques).
 	 * Common clutter like regular clue scrolls, totem pieces, ensouled heads, and brimstone keys
 	 * are intentionally excluded by default (users can add anything via Custom Whitelist).
 	 */
-	private static final Set<String> CURATED_NAMES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
-		// Raid Kits, Dust & Transmogs
-		"metamorphic dust",
-		"twisted ancestral colour kit",
-		"sanguine dust",
-		"sanguine ornament kit",
-		"holy ornament kit",
-		"menaphite ornament kit",
-		"cursed phalanx",
-		"masori crafting kit",
-		"remnant of akkha",
-		"remnant of ba-ba",
-		"remnant of kephri",
-		"remnant of zebak",
-		"ancient remnant",
-		"thread of elidinis",
-		"breach of the scarab",
-		"eye of the corrupter",
-		"jewel of the sun",
-		"keris partisan of breaching",
-		"keris partisan of corruption",
-		"keris partisan of the sun",
-		"tablet of the dead",
-		"slepey tablet",
-		"parasitic egg",
-
-		// Zulrah / DT2 / Boss Mutagens & Soulreaper Axe / Quartz / Tablet untradeable pieces
-		"tanzanite mutagen",
-		"magma mutagen",
-		"siren's staff",
-		"executioner's axe head",
-		"eye of the duke",
-		"leviathan's lure",
-		"ancient quartz",
-		"blood quartz",
-		"ice quartz",
-		"shadow quartz",
-		"smoke quartz",
-		"scarred tablet",
-		"strangled tablet",
-		"sirenic tablet",
-		"frozen tablet",
-
-		// Boss Heads & Trophy Drops
-		"abyssal head",
-		"kbd heads",
-		"kq head",
-		"kq head (tattered)",
-		"vorkath's head",
-		"alchemical hydra heads",
-		"basilisk head",
-		"cockatrice head",
-		"crawling hand",
-		"kurask head",
-		"big bass",
-		"big swordfish",
-		"big shark",
-		"golden tench",
-
-		// Champion Scrolls
-		"earth warrior champion scroll",
-		"ghoul champion scroll",
-		"giant champion scroll",
-		"goblin champion scroll",
-		"hobgoblin champion scroll",
-		"imp champion scroll",
-		"jogre champion scroll",
-		"lesser demon champion scroll",
-		"skeleton champion scroll",
-		"zombie champion scroll",
-
-		// Defenders & Notable Progression Untradeables
-		"dragon defender",
-		"fish barrel",
-		"tackle box",
-		"big harpoonfish",
-		"abyssal needle",
-		"abyssal lantern",
-		"abyssal green dye",
-		"abyssal blue dye",
-		"abyssal red dye",
-		"phoenix",
-		"herbi",
-		"fire cape",
-		"infernal cape",
-		"dizana's quiver",
-		"dizana's quiver (uncharged)",
-		"larran's key",
-		"unsired",
-		"bludgeon axon",
-		"bludgeon claw",
-		"bludgeon spine",
-		"skotos",
-		"dark claw",
-		"jar of darkness",
-		"jar of dirt",
-		"jar of dreams",
-		"jar of eyes",
-		"jar of miasma",
-		"jar of sand",
-		"jar of smoke",
-		"jar of souls",
-		"jar of spirits",
-		"jar of stone",
-		"jar of swamp",
-		"jar of chemicals",
-		"jar of venom",
-		"chompy chick",
-		"pet penance queen",
-		"bloodhound",
-
-		// Boss & Skilling Pets (item names when dropped/claimed)
-		"olmlet",
-		"lil' zik",
-		"tumeken's guardian",
-		"pet chaos elemental",
-		"pet dagannoth supreme",
-		"pet dagannoth prime",
-		"pet dagannoth rex",
-		"pet dark core",
-		"pet general graardor",
-		"pet k'ril tsutsaroth",
-		"pet kree'arra",
-		"pet zilyana",
-		"pet kraken",
-		"pet smoke devil",
-		"pet snakeling",
-		"prince black dragon",
-		"kalphite princess",
-		"baby mole",
-		"venenatis spiderling",
-		"callisto cub",
-		"vet'ion jr.",
-		"scorpia's offspring",
-		"hellpuppy",
-		"abyssal orphan",
-		"tzrek-jad",
-		"jal-nib-rek",
-		"noon",
-		"midnight",
-		"vorki",
-		"ikkle hydra",
-		"sraracha",
-		"youngllef",
-		"smolcano",
-		"little nightmare",
-		"tiny tempor",
-		"nexling",
-		"abyssal protector",
-		"muphin",
-		"butch",
-		"lil'viathan",
-		"wisp",
-		"baron",
-		"scurry",
-		"smol heredit",
-		"moxi",
-		"nid",
-		"huberte",
-		"beaver",
-		"heron",
-		"rock golem",
-		"giant squirrel",
-		"tangleroot",
-		"rocky",
-		"rift guardian",
-		"baby chinchompa",
-		"quetzin"
-	)));
-
 	private static final Map<String, List<String>> CURATED_GROUPS = buildCuratedGroups();
+	private static final Set<String> CURATED_NAMES = buildCuratedNames();
+
+	private static Set<String> buildCuratedNames()
+	{
+		Set<String> names = new HashSet<>(PET_BY_NAME.keySet());
+		for (List<String> groupItems : CURATED_GROUPS.values())
+		{
+			for (String item : groupItems)
+			{
+				names.add(item.trim().toLowerCase(Locale.ROOT));
+			}
+		}
+		return Collections.unmodifiableSet(names);
+	}
 
 	private static Map<String, List<String>> buildCuratedGroups()
 	{
@@ -384,14 +227,9 @@ public final class RareUntradeables
 		return CURATED_GROUPS;
 	}
 
-	public static List<String> getAllCuratedDisplayNames()
+	public static int getCuratedItemCount()
 	{
-		List<String> out = new ArrayList<>();
-		for (List<String> items : CURATED_GROUPS.values())
-		{
-			out.addAll(items);
-		}
-		return out;
+		return CURATED_NAMES.size();
 	}
 
 	public static boolean isCuratedRareUntradeable(String itemName)
@@ -434,13 +272,35 @@ public final class RareUntradeables
 			.collect(Collectors.toSet());
 	}
 
+	public static boolean matchesCustomRule(String normalizedRule, String lowerItemName, int itemId)
+	{
+		if (normalizedRule == null || normalizedRule.isEmpty())
+		{
+			return false;
+		}
+		if (itemId > 0 && normalizedRule.equals(String.valueOf(itemId)))
+		{
+			return true;
+		}
+		if (lowerItemName == null || lowerItemName.isEmpty())
+		{
+			return false;
+		}
+		if (normalizedRule.endsWith("*"))
+		{
+			String prefix = normalizedRule.substring(0, normalizedRule.length() - 1);
+			return !prefix.isEmpty() && lowerItemName.startsWith(prefix);
+		}
+		return lowerItemName.equals(normalizedRule);
+	}
+
 	public static boolean matchesCustomList(String itemName, int itemId, Set<String> list)
 	{
 		if (list.isEmpty())
 		{
 			return false;
 		}
-		if (list.contains(String.valueOf(itemId)))
+		if (itemId > 0 && list.contains(String.valueOf(itemId)))
 		{
 			return true;
 		}
@@ -451,15 +311,7 @@ public final class RareUntradeables
 		String lower = itemName.trim().toLowerCase(Locale.ROOT);
 		for (String entry : list)
 		{
-			if (entry.endsWith("*"))
-			{
-				String prefix = entry.substring(0, entry.length() - 1);
-				if (!prefix.isEmpty() && lower.startsWith(prefix))
-				{
-					return true;
-				}
-			}
-			else if (lower.equals(entry))
+			if (matchesCustomRule(entry, lower, itemId))
 			{
 				return true;
 			}

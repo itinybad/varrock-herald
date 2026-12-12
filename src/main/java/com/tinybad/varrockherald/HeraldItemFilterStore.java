@@ -122,7 +122,7 @@ public class HeraldItemFilterStore
 		return parseEntries(config.customBlacklist());
 	}
 
-	public void addWhitelist(int itemId, String itemName)
+	public synchronized void addWhitelist(int itemId, String itemName)
 	{
 		if (itemName == null || itemName.isBlank())
 		{
@@ -131,16 +131,16 @@ public class HeraldItemFilterStore
 		String clean = itemName.trim();
 		rememberItemId(clean, itemId);
 		// Ensure exact name, numeric ID, and matching wildcard rules in blacklist are cleared
-		unmuteBlacklistItem(clean, itemId);
+		removeMatchingRules(KEY_BLACKLIST, config.customBlacklist(), clean, itemId);
 		addToCsvKey(KEY_WHITELIST, config.customWhitelist(), clean);
 	}
 
-	public void removeWhitelist(String itemName)
+	public synchronized void removeWhitelist(String itemName)
 	{
 		removeFromCsvKey(KEY_WHITELIST, config.customWhitelist(), itemName);
 	}
 
-	public void addBlacklist(int itemId, String itemName)
+	public synchronized void addBlacklist(int itemId, String itemName)
 	{
 		if (itemName == null || itemName.isBlank())
 		{
@@ -148,12 +148,12 @@ public class HeraldItemFilterStore
 		}
 		String clean = itemName.trim();
 		rememberItemId(clean, itemId);
-		// Ensure it's not simultaneously forced in whitelist
-		removeFromCsvKey(KEY_WHITELIST, config.customWhitelist(), clean);
+		// Ensure exact name, numeric ID, and matching wildcard rules in whitelist are cleared
+		removeMatchingRules(KEY_WHITELIST, config.customWhitelist(), clean, itemId);
 		addToCsvKey(KEY_BLACKLIST, config.customBlacklist(), clean);
 	}
 
-	public void removeBlacklist(String itemName)
+	public synchronized void removeBlacklist(String itemName)
 	{
 		removeFromCsvKey(KEY_BLACKLIST, config.customBlacklist(), itemName);
 	}
@@ -161,12 +161,17 @@ public class HeraldItemFilterStore
 	/**
 	 * Removes exact name, matching cached item ID, and any wildcard rule in Blacklist that mutes this item.
 	 */
-	public void unmuteBlacklistItem(String itemName)
+	public synchronized void unmuteBlacklistItem(String itemName)
 	{
 		unmuteBlacklistItem(itemName, getCachedItemId(itemName));
 	}
 
-	public void unmuteBlacklistItem(String itemName, int explicitItemId)
+	public synchronized void unmuteBlacklistItem(String itemName, int explicitItemId)
+	{
+		removeMatchingRules(KEY_BLACKLIST, config.customBlacklist(), itemName, explicitItemId);
+	}
+
+	private void removeMatchingRules(String key, String currentCsv, String itemName, int explicitItemId)
 	{
 		if (itemName == null || itemName.isBlank())
 		{
@@ -174,29 +179,18 @@ public class HeraldItemFilterStore
 		}
 		String low = itemName.trim().toLowerCase(Locale.ROOT);
 		int resolvedId = explicitItemId > 0 ? explicitItemId : getCachedItemId(itemName);
-		List<String> parts = splitRaw(config.customBlacklist());
+		List<String> parts = splitRaw(currentCsv);
 		boolean changed = parts.removeIf(p ->
-		{
-			String rule = p.trim().toLowerCase(Locale.ROOT);
-			if (rule.equals(low))
-			{
-				return true;
-			}
-			if (resolvedId > 0 && rule.equals(String.valueOf(resolvedId)))
-			{
-				return true;
-			}
-			if (rule.endsWith("*"))
-			{
-				String prefix = rule.substring(0, rule.length() - 1);
-				return !prefix.isEmpty() && low.startsWith(prefix);
-			}
-			return false;
-		});
+			RareUntradeables.matchesCustomRule(p.trim().toLowerCase(Locale.ROOT), low, resolvedId));
 		if (changed)
 		{
-			configManager.setConfiguration(CONFIG_GROUP, KEY_BLACKLIST, String.join(", ", parts));
+			configManager.setConfiguration(CONFIG_GROUP, key, String.join(", ", parts));
 		}
+	}
+
+	public Set<String> getParsedWhitelist()
+	{
+		return RareUntradeables.parseCustomList(config.customWhitelist());
 	}
 
 	public Set<String> getParsedBlacklist()
