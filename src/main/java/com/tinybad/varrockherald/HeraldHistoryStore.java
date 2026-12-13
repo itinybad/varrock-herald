@@ -132,6 +132,11 @@ public class HeraldHistoryStore
 		save();
 	}
 
+	public synchronized void persist()
+	{
+		save();
+	}
+
 	public synchronized List<HeraldEdition> getEditions()
 	{
 		return Collections.unmodifiableList(new ArrayList<>(editions));

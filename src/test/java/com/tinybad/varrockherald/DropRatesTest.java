@@ -379,6 +379,10 @@ public class DropRatesTest
 		Assert.assertTrue(tracker.consumeNewClogFlag("Vorki"));
 		Assert.assertFalse(tracker.consumeNewClogFlag("Vorki"));
 
+		Assert.assertEquals("Venator shard", KillCountTracker.extractNewClogItemName("New item added to your collection log: Venator\u00A0shard"));
+		Assert.assertTrue(tracker.recordNewClogItem("Venator\u00A0shard"));
+		Assert.assertTrue(tracker.consumeNewClogFlag("Venator shard"));
+
 		tracker.reset();
 		Assert.assertEquals(-1, tracker.resolveKillCount("Vorkath"));
 		Assert.assertEquals("Gielinor", tracker.getFreshBossSource("Gielinor"));

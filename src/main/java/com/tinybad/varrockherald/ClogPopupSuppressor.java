@@ -5,6 +5,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import net.runelite.api.Client;
 import net.runelite.api.ItemComposition;
 import net.runelite.api.gameval.InterfaceID;
@@ -40,25 +41,29 @@ final class ClogPopupSuppressor
 	private final ItemManager itemManager;
 	private final VarrockHeraldConfig config;
 	private final HeraldItemFilterStore filterStore;
+	private final Consumer<String> popupClogConsumer;
 
 	private final Map<String, Long> celebratedClogItems = new HashMap<>();
 	private final Map<String, Long> skippedBatchClogItems = new HashMap<>();
 	private long lastLootOrKcMs = 0L;
 	private String lastEvaluatedClogMain = null;
 	private boolean lastEvaluatedClogShouldHide = false;
+	private String lastNotifiedPopupMain = null;
 	private boolean nativePopupHiddenByUs = false;
 
 	ClogPopupSuppressor(
 		Client client,
 		ItemManager itemManager,
 		VarrockHeraldConfig config,
-		HeraldItemFilterStore filterStore
+		HeraldItemFilterStore filterStore,
+		Consumer<String> popupClogConsumer
 	)
 	{
 		this.client = client;
 		this.itemManager = itemManager;
 		this.config = config;
 		this.filterStore = filterStore;
+		this.popupClogConsumer = popupClogConsumer;
 	}
 
 	void markLootOrKcActivity()
@@ -109,7 +114,34 @@ final class ClogPopupSuppressor
 			// Notification is idle; ensure any previously hidden static paint widgets are restored once
 			restoreNativePopupIfHidden();
 			lastEvaluatedClogMain = null;
+			lastNotifiedPopupMain = null;
 			return;
+		}
+
+		String title = client.getVarcStrValue(VarClientID.NOTIFICATION_TITLE);
+		if (!COLLECTION_LOG_NOTIFICATION_TITLE.equalsIgnoreCase(title))
+		{
+			lastNotifiedPopupMain = null;
+			restoreNativePopupIfHidden();
+			return;
+		}
+
+		String mainText = client.getVarcStrValue(VarClientID.NOTIFICATION_MAIN);
+		if (mainText == null || mainText.isBlank())
+		{
+			lastNotifiedPopupMain = null;
+			restoreNativePopupIfHidden();
+			return;
+		}
+
+		if (!mainText.equals(lastNotifiedPopupMain))
+		{
+			lastNotifiedPopupMain = mainText;
+			String itemName = extractClogNotificationItemName(mainText);
+			if (itemName != null && popupClogConsumer != null)
+			{
+				popupClogConsumer.accept(itemName);
+			}
 		}
 
 		if (!config.suppressNativeClogPopup())
@@ -127,20 +159,6 @@ final class ClogPopupSuppressor
 				restoreNativePopupIfHidden();
 				return;
 			}
-		}
-
-		String title = client.getVarcStrValue(VarClientID.NOTIFICATION_TITLE);
-		if (!COLLECTION_LOG_NOTIFICATION_TITLE.equalsIgnoreCase(title))
-		{
-			restoreNativePopupIfHidden();
-			return;
-		}
-
-		String mainText = client.getVarcStrValue(VarClientID.NOTIFICATION_MAIN);
-		if (mainText == null || mainText.isBlank())
-		{
-			restoreNativePopupIfHidden();
-			return;
 		}
 
 		boolean shouldHide;
@@ -184,6 +202,7 @@ final class ClogPopupSuppressor
 		lastLootOrKcMs = 0L;
 		lastEvaluatedClogMain = null;
 		lastEvaluatedClogShouldHide = false;
+		lastNotifiedPopupMain = null;
 	}
 
 	static String extractClogNotificationItemName(String notificationMainText)

@@ -100,20 +100,40 @@ final class KillCountTracker
 		return false;
 	}
 
-	boolean recordNewClogFromChat(String cleanMessage)
+	static String extractNewClogItemName(String cleanMessage)
 	{
 		if (cleanMessage == null || cleanMessage.isEmpty())
 		{
-			return false;
+			return null;
 		}
 		Matcher clogMatcher = NEW_CLOG_PATTERN.matcher(cleanMessage);
 		if (clogMatcher.find())
 		{
-			String itemName = clogMatcher.group(1).trim().toLowerCase(Locale.ROOT);
-			recentNewClogItems.put(itemName, System.currentTimeMillis());
-			return true;
+			String itemName = clogMatcher.group(1).replace('\u00A0', ' ').trim();
+			return itemName.isEmpty() ? null : itemName;
 		}
-		return false;
+		return null;
+	}
+
+	boolean recordNewClogFromChat(String cleanMessage)
+	{
+		String itemName = extractNewClogItemName(cleanMessage);
+		return itemName != null && recordNewClogItem(itemName);
+	}
+
+	boolean recordNewClogItem(String itemName)
+	{
+		if (itemName == null)
+		{
+			return false;
+		}
+		String key = itemName.replace('\u00A0', ' ').trim().toLowerCase(Locale.ROOT);
+		if (key.isEmpty())
+		{
+			return false;
+		}
+		recentNewClogItems.put(key, System.currentTimeMillis());
+		return true;
 	}
 
 	RareUntradeables.PetInfo resolveRecentClogPet()
@@ -139,7 +159,7 @@ final class KillCountTracker
 		{
 			return false;
 		}
-		String key = itemName.trim().toLowerCase(Locale.ROOT);
+		String key = itemName.replace('\u00A0', ' ').trim().toLowerCase(Locale.ROOT);
 		Long ts = recentNewClogItems.get(key);
 		if (ts != null && System.currentTimeMillis() - ts < CLOG_CONSUME_TTL_MS)
 		{

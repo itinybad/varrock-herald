@@ -158,7 +158,7 @@ public class VarrockHeraldPlugin extends Plugin
 		running = true;
 		int gen = sessionGeneration.incrementAndGet();
 		killCountTracker = new KillCountTracker(configManager);
-		clogSuppressor = new ClogPopupSuppressor(client, itemManager, config, filterStore);
+		clogSuppressor = new ClogPopupSuppressor(client, itemManager, config, filterStore, this::handleNewClogDetected);
 		clientThread.invokeLater(() ->
 		{
 			if (sessionGeneration.get() == gen)
@@ -432,9 +432,10 @@ public class VarrockHeraldPlugin extends Plugin
 		}
 
 		// 2. Track New Collection Log unlock
-		if (killCountTracker.recordNewClogFromChat(clean))
+		String newClogItem = KillCountTracker.extractNewClogItemName(clean);
+		if (newClogItem != null)
 		{
-			clogSuppressor.invalidateCache();
+			handleNewClogDetected(newClogItem);
 		}
 
 		// 3. Detect Pet Drop Broadcast (correlated inside 350ms batch to resolve real Pet ID, Whitelist & prevent duplicates!)
@@ -670,6 +671,54 @@ public class VarrockHeraldPlugin extends Plugin
 		{
 			pendingBatch.add(new PendingDrop(source, drop, newClog));
 			scheduleBatchFlushLocked();
+		}
+	}
+
+	private void handleNewClogDetected(String itemName)
+	{
+		if (itemName == null || itemName.isBlank())
+		{
+			return;
+		}
+		killCountTracker.recordNewClogItem(itemName);
+		clogSuppressor.invalidateCache();
+		stampRecentEditionAsNewClog(itemName);
+	}
+
+	private void stampRecentEditionAsNewClog(String itemName)
+	{
+		String normalizedTarget = itemName.replace('\u00A0', ' ').trim();
+		if (normalizedTarget.isEmpty())
+		{
+			return;
+		}
+		long now = System.currentTimeMillis();
+		for (HeraldEdition edition : historyStore.getEditions())
+		{
+			if (now - edition.getTimestamp() > 5_000L)
+			{
+				break;
+			}
+			if (edition.isNewCollectionLog() || edition.getDrops() == null)
+			{
+				continue;
+			}
+			for (HeraldEdition.FeaturedDrop drop : edition.getDrops())
+			{
+				String dropName = drop.getItemName();
+				if (dropName != null && dropName.replace('\u00A0', ' ').trim().equalsIgnoreCase(normalizedTarget))
+				{
+					edition.setNewCollectionLog(true);
+					killCountTracker.consumeNewClogFlag(itemName);
+					historyStore.persist();
+					VarrockHeraldPanel p = panel;
+					if (p != null)
+					{
+						p.rebuildArchiveTab();
+					}
+					return;
+				}
+			}
 		}
 	}
 
