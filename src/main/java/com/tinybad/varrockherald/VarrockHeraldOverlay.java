@@ -368,7 +368,10 @@ public class VarrockHeraldOverlay extends Overlay
 		LayoutBox layout = computeLayout(
 			press.placement, pw, ph, userScale, config.topOffsetPx(), vw, vh, cw, ch, chatAreaBounds, chatControlsBounds
 		);
-		PressVisualProfile profile = PressVisualProfile.resolve(tier, isDouble, layout.compactWilderness, crimsonSeal, emeraldSeal);
+		boolean wantedPoster = edition.isWilderness() && config.wildernessWantedPoster();
+		PressVisualProfile profile = PressVisualProfile.resolve(
+			tier, isDouble, layout.compactWilderness, wantedPoster, crimsonSeal, emeraldSeal
+		);
 
 		updateHoverAlpha(layout.cx, layout.cy, pw, ph, layout.scale, dt);
 
@@ -380,6 +383,7 @@ public class VarrockHeraldOverlay extends Overlay
 		triggerPressEvents(press, profile, layout, pw, ph, vw, elapsed, dismissing);
 
 		Color liveGlow = profile.prismaticGlow ? breathingGoldLeaf(now) : tier.getGlow();
+		SkinColors skin = SkinColors.resolve(tier, isDouble, wantedPoster, liveGlow);
 		if (profile.screenAura)
 		{
 			drawScreenEdgeAura(g2, vw, vh, liveGlow, now, (float) (exitAlpha * easeOut * dismissAlpha * hoverAlpha));
@@ -410,7 +414,7 @@ public class VarrockHeraldOverlay extends Overlay
 		int ox = -pw / 2;
 		int oy = -ph / 2;
 
-		drawPaperChrome(g2, tier, profile, liveGlow, ox, oy, pw, ph, elapsed, now);
+		drawPaperChrome(g2, tier, profile, skin, liveGlow, ox, oy, pw, ph, elapsed, now);
 
 		Font fMasthead = FontManager.getRunescapeBoldFont().deriveFont(Font.BOLD, 22f);
 		Font fHeadline = FontManager.getRunescapeBoldFont().deriveFont(Font.BOLD, 15f);
@@ -418,27 +422,50 @@ public class VarrockHeraldOverlay extends Overlay
 		Font fRegular = FontManager.getRunescapeFont();
 		Font fSmall = FontManager.getRunescapeSmallFont();
 
-		int bodyY = drawMastheadAndHeadline(g2, edition, tier, profile, liveGlow, ox, oy, pw, fMasthead, fHeadline, fSmall);
+		int bodyY = drawMastheadAndHeadline(g2, edition, tier, profile, skin, liveGlow, ox, oy, pw, fMasthead, fHeadline, fSmall);
 		int bodyH = (oy + ph - 22) - bodyY;
 
 		if (isDouble)
 		{
-			renderDoubleBody(g2, edition, tier, ox, pw, bodyY, bodyH, now, fBold, fRegular, fSmall);
+			renderDoubleBody(g2, edition, tier, skin, wantedPoster, ox, pw, bodyY, bodyH, now, fBold, fRegular, fSmall);
 		}
 		else
 		{
-			renderSingleBody(g2, edition, tier, ox, pw, bodyY, bodyH, now, fBold, fRegular, fSmall);
+			renderSingleBody(g2, edition, tier, skin, wantedPoster, ox, pw, bodyY, bodyH, now, fBold, fRegular, fSmall);
 		}
 
-		// Bottom ticker bar (safe max-width keeps ticker cleanly away from bottom-right wax seal)
+		// Bottom footer bar (classic newspaper grey ticker vs stark flanked Wanted Bounty notice)
 		int footY = oy + ph - 17;
-		g2.setColor(tier.isDarkEdition() ? new Color(255, 240, 200, 30) : new Color(30, 22, 12, 30));
-		g2.fillRect(ox + 10, footY - 3, pw - 20, 13);
-		g2.setFont(fSmall);
-		g2.setColor(tier.getInkMuted());
-		drawCenteredString(g2, ellipsize(g2, edition.getTickerText(), pw - 108), 0, footY + 7);
+		if (wantedPoster)
+		{
+			g2.setFont(fSmall);
+			String notice = ellipsize(g2, edition.getTickerText(), pw - 122);
+			int noticeW = g2.getFontMetrics().stringWidth(notice);
+			g2.setColor(skin.dividerCol);
+			int lineY = footY + 3;
+			int leftRuleEnd = -noticeW / 2 - 6;
+			int rightRuleStart = noticeW / 2 + 6;
+			if (leftRuleEnd > ox + 22)
+			{
+				g2.fillRect(ox + 22, lineY, leftRuleEnd - (ox + 22), 1);
+			}
+			if (ox + pw - 22 > rightRuleStart)
+			{
+				g2.fillRect(rightRuleStart, lineY, (ox + pw - 22) - rightRuleStart, 1);
+			}
+			g2.setColor(skin.inkMuted);
+			drawCenteredString(g2, notice, 0, footY + 7);
+		}
+		else
+		{
+			g2.setColor(skin.tickerBg);
+			g2.fillRect(ox + 10, footY - 3, pw - 20, 13);
+			g2.setFont(fSmall);
+			g2.setColor(skin.inkMuted);
+			drawCenteredString(g2, ellipsize(g2, edition.getTickerText(), pw - 108), 0, footY + 7);
+		}
 
-		drawSealOrStamp(g2, profile, ox, oy, pw, ph, elapsed, fSmall);
+		drawSealOrStamp(g2, profile, liveGlow, ox, oy, pw, ph, elapsed, fSmall);
 
 		// Symmetrical top-left WISH LIST! and top-right NEW CLOG! pinned corner badges
 		if (elapsed >= profile.landMs && (edition.isWishListed() || edition.isNewCollectionLog()))
@@ -715,6 +742,7 @@ public class VarrockHeraldOverlay extends Overlay
 		Graphics2D g2,
 		DropTier tier,
 		PressVisualProfile profile,
+		SkinColors skin,
 		Color liveGlow,
 		int ox,
 		int oy,
@@ -724,6 +752,12 @@ public class VarrockHeraldOverlay extends Overlay
 		long now
 	)
 	{
+		if (profile.wantedPoster)
+		{
+			drawWantedPaperChrome(g2, tier, profile, skin, liveGlow, ox, oy, pw, ph, elapsed, now);
+			return;
+		}
+
 		// Expanding golden press-slam shockwave ring for Mythic / Double!
 		if (!profile.compactWilderness && profile.heavySlam && elapsed >= profile.landMs && elapsed < profile.landMs + 340L)
 		{
@@ -760,7 +794,7 @@ public class VarrockHeraldOverlay extends Overlay
 			int jag = ((bx / 16) % 2 == 0) ? 0 : 3;
 			sheet.addPoint(bx, oy + ph - jag);
 		}
-		g2.setPaint(new GradientPaint(0, oy, tier.getPaperTop(), 0, oy + ph, tier.getPaperBottom()));
+		g2.setPaint(new GradientPaint(0, oy, skin.paperTop, 0, oy + ph, skin.paperBottom));
 		g2.fillPolygon(sheet);
 
 		// Subtle archival paper grain
@@ -771,38 +805,209 @@ public class VarrockHeraldOverlay extends Overlay
 		}
 
 		// Double crisp pixel border (gilded inner rule on dark collector editions)
-		g2.setColor(tier.getBorderColor());
+		g2.setColor(skin.borderOuter);
 		g2.setStroke(new BasicStroke(2f));
 		g2.drawRect(ox + 2, oy + 2, pw - 4, ph - 6);
-		Color innerRuleCol = tier.isDarkEdition()
-			? (tier == DropTier.PET_UNTRADEABLE ? new Color(0xEA, 0xB3, 0x08, 180) : liveGlow)
-			: new Color(30, 22, 12, 115);
-		g2.setColor(innerRuleCol);
+		g2.setColor(skin.borderInner);
 		g2.setStroke(new BasicStroke(1f));
 		g2.drawRect(ox + 6, oy + 6, pw - 12, ph - 14);
 
 		// Diagonal metallic foil shimmer sweep for Legendary / Mythic / Pet / Double
 		if (profile.shimmer)
 		{
-			Shape prevClip = g2.getClip();
-			g2.clipRect(ox + 4, oy + 4, pw - 8, ph - 10);
-			int sweepX = ox + (int) ((now * 0.28) % (pw + 220)) - 110;
-			Color midShine = tier.isDarkEdition()
-				? new Color(254, 240, 138, 42)
-				: new Color(255, 255, 255, 72);
-			g2.setPaint(new GradientPaint(
-				sweepX - 45, oy, new Color(255, 255, 255, 0),
-				sweepX, oy + ph / 2f, midShine,
-				true
-			));
-			Polygon beam = new Polygon(
-				new int[]{sweepX - 35, sweepX + 20, sweepX + 65, sweepX + 10},
-				new int[]{oy, oy, oy + ph, oy + ph},
-				4
-			);
-			g2.fillPolygon(beam);
-			g2.setClip(prevClip);
+			drawShimmerSweep(g2, tier.isDarkEdition(), ox, oy, pw, ph, now);
 		}
+	}
+
+	private static void drawWantedPaperChrome(
+		Graphics2D g2,
+		DropTier tier,
+		PressVisualProfile profile,
+		SkinColors skin,
+		Color liveGlow,
+		int ox,
+		int oy,
+		int pw,
+		int ph,
+		long elapsed,
+		long now
+	)
+	{
+		if (!profile.compactWilderness && profile.heavySlam && elapsed >= profile.landMs && elapsed < profile.landMs + 340L)
+		{
+			double rt = (elapsed - profile.landMs) / 340.0;
+			int expand = (int) Math.round(rt * 26.0);
+			int ringAlpha = (int) Math.round((1.0 - rt) * 145.0);
+			g2.setColor(new Color(liveGlow.getRed(), liveGlow.getGreen(), liveGlow.getBlue(), Math.max(0, ringAlpha)));
+			g2.setStroke(new BasicStroke((float) (2.5 - rt * 1.5)));
+			g2.drawRect(ox - expand, oy - expand, pw + expand * 2, ph + expand * 2);
+		}
+
+		// Grounded dark poster drop shadow (single rugged sheet bolted to a Wilderness bounty board)
+		g2.setColor(new Color(0, 0, 0, 140));
+		g2.fillRect(ox + 7, oy + 7, pw - 1, ph - 1);
+		if (profile.outerGlow)
+		{
+			g2.setColor(new Color(liveGlow.getRed(), liveGlow.getGreen(), liveGlow.getBlue(), 66));
+			g2.fillRect(ox - 4, oy - 4, pw + 8, ph + 6);
+		}
+
+		// Dramatic weathered/torn horizontal bounty poster silhouette (visible ragged chunks along all 4 edges)
+		Polygon poster = new Polygon();
+		poster.addPoint(ox + 3, oy);
+		poster.addPoint(ox + 62, oy);
+		poster.addPoint(ox + 68, oy + 4);
+		poster.addPoint(ox + 76, oy);
+		poster.addPoint(ox + pw / 2 - 20, oy);
+		poster.addPoint(ox + pw / 2 - 14, oy + 3);
+		poster.addPoint(ox + pw / 2 - 7, oy);
+		poster.addPoint(ox + pw - 96, oy);
+		poster.addPoint(ox + pw - 89, oy + 5);
+		poster.addPoint(ox + pw - 80, oy);
+		poster.addPoint(ox + pw - 4, oy);
+		poster.addPoint(ox + pw, oy + 5);
+		poster.addPoint(ox + pw, oy + 62);
+		poster.addPoint(ox + pw - 5, oy + 70);
+		poster.addPoint(ox + pw, oy + 78);
+		poster.addPoint(ox + pw, oy + ph - 52);
+		poster.addPoint(ox + pw - 4, oy + ph - 44);
+		poster.addPoint(ox + pw, oy + ph - 36);
+		poster.addPoint(ox + pw, oy + ph - 6);
+		poster.addPoint(ox + pw - 6, oy + ph);
+		for (int bx = ox + pw - 18; bx >= ox + 18; bx -= 24)
+		{
+			int idx = Math.abs(bx) / 24;
+			int jag = (idx % 4 == 1) ? 5 : ((idx % 3 == 0) ? 2 : 0);
+			poster.addPoint(bx, oy + ph - jag);
+		}
+		poster.addPoint(ox + 5, oy + ph);
+		poster.addPoint(ox, oy + ph - 5);
+		poster.addPoint(ox, oy + ph - 68);
+		poster.addPoint(ox + 5, oy + ph - 60);
+		poster.addPoint(ox, oy + ph - 52);
+		poster.addPoint(ox, oy + 58);
+		poster.addPoint(ox + 4, oy + 50);
+		poster.addPoint(ox, oy + 42);
+		poster.addPoint(ox, oy + 4);
+
+		g2.setPaint(new GradientPaint(0, oy, skin.paperTop, 0, oy + ph, skin.paperBottom));
+		g2.fillPolygon(poster);
+
+		Shape prevClip = g2.getClip();
+		g2.clip(poster);
+
+		// Deep fire-singed radial corner scorch stains (authentic burnt Wilderness bounty poster edges!)
+		Color charCol = tier.isDarkEdition() ? new Color(150, 32, 12, 54) : new Color(34, 13, 4, 96);
+		Color charZero = new Color(charCol.getRed(), charCol.getGreen(), charCol.getBlue(), 0);
+		drawCornerScorch(g2, ox, oy, 68f, charCol, charZero);
+		drawCornerScorch(g2, ox + pw, oy, 68f, charCol, charZero);
+		drawCornerScorch(g2, ox, oy + ph, 68f, charCol, charZero);
+		drawCornerScorch(g2, ox + pw, oy + ph, 68f, charCol, charZero);
+
+		// Perimeter burnt rim shading
+		Color scorchEdge = tier.isDarkEdition() ? new Color(165, 42, 14, 34) : new Color(38, 14, 4, 62);
+		g2.setColor(scorchEdge);
+		g2.fillRect(ox, oy, pw, 6);
+		g2.fillRect(ox, oy + ph - 7, pw, 7);
+		g2.fillRect(ox, oy, 6, ph);
+		g2.fillRect(ox + pw - 6, oy, 6, ph);
+
+		// Coarse weathered parchment & woodblock horizontal grain
+		g2.setColor(tier.isDarkEdition() ? new Color(255, 214, 150, 8) : new Color(48, 22, 8, 10));
+		for (int gy = oy + 8; gy < oy + ph - 8; gy += 4)
+		{
+			g2.fillRect(ox + 6, gy, pw - 12, 1);
+		}
+
+		// Heavy charred outer frame & burnt inner poster rule
+		g2.setColor(skin.borderOuter);
+		g2.setStroke(new BasicStroke(2.5f));
+		g2.drawRect(ox + 2, oy + 2, pw - 4, ph - 5);
+		g2.setColor(skin.borderInner);
+		g2.setStroke(new BasicStroke(1.2f));
+		g2.drawRect(ox + 6, oy + 6, pw - 12, ph - 13);
+
+		// Heavy riveted iron L-corner plates (bolted to the Ferox / Wilderness bounty post!)
+		drawIronCornerBracket(g2, ox + 4, oy + 4, 1, 1);
+		drawIronCornerBracket(g2, ox + pw - 5, oy + 4, -1, 1);
+		drawIronCornerBracket(g2, ox + 4, oy + ph - 6, 1, -1);
+		drawIronCornerBracket(g2, ox + pw - 5, oy + ph - 6, -1, -1);
+
+		if (profile.shimmer)
+		{
+			drawShimmerSweep(g2, tier.isDarkEdition(), ox, oy, pw, ph, now);
+		}
+		g2.setClip(prevClip);
+	}
+
+	private static void drawCornerScorch(Graphics2D g2, int cx, int cy, float radius, Color inner, Color outer)
+	{
+		int r = (int) Math.ceil(radius);
+		RadialGradientPaint paint = new RadialGradientPaint(
+			new Point2D.Float(cx, cy),
+			radius,
+			new float[]{0f, 0.55f, 1f},
+			new Color[]{
+				inner,
+				new Color(inner.getRed(), inner.getGreen(), inner.getBlue(), inner.getAlpha() / 3),
+				outer
+			}
+		);
+		g2.setPaint(paint);
+		g2.fillRect(cx - r, cy - r, r * 2, r * 2);
+	}
+
+	private static void drawIronCornerBracket(Graphics2D g2, int cx, int cy, int dx, int dy)
+	{
+		// 12x12 riveted dark-iron L-bracket plate with metallic rivet highlight
+		int arm = 12;
+		int thick = 5;
+		int hx = dx > 0 ? cx : cx - arm;
+		int hy = dy > 0 ? cy : cy - thick;
+		int vx = dx > 0 ? cx : cx - thick;
+		int vy = dy > 0 ? cy : cy - arm;
+
+		g2.setColor(new Color(0, 0, 0, 120));
+		g2.fillRect(hx + 1, hy + 1, arm, thick);
+		g2.fillRect(vx + 1, vy + 1, thick, arm);
+
+		g2.setColor(new Color(0x23, 0x1B, 0x17));
+		g2.fillRect(hx, hy, arm, thick);
+		g2.fillRect(vx, vy, thick, arm);
+
+		g2.setColor(new Color(0x4A, 0x3D, 0x35));
+		g2.fillRect(hx + 1, hy + 1, arm - 2, thick - 2);
+		g2.fillRect(vx + 1, vy + 1, thick - 2, arm - 2);
+
+		// Metallic rivet stud in the corner elbow
+		int rx = dx > 0 ? cx + 2 : cx - 4;
+		int ry = dy > 0 ? cy + 2 : cy - 4;
+		g2.setColor(new Color(0x16, 0x11, 0x0E));
+		g2.fillRect(rx, ry, 3, 3);
+		g2.setColor(new Color(0xDF, 0xD6, 0xCA));
+		g2.fillRect(rx, ry, 1, 1);
+	}
+
+	private static void drawShimmerSweep(Graphics2D g2, boolean darkEdition, int ox, int oy, int pw, int ph, long now)
+	{
+		Shape prevClip = g2.getClip();
+		g2.clipRect(ox + 4, oy + 4, pw - 8, ph - 10);
+		int sweepX = ox + (int) ((now * 0.28) % (pw + 220)) - 110;
+		Color midShine = darkEdition
+			? new Color(254, 240, 138, 42)
+			: new Color(255, 255, 255, 72);
+		g2.setPaint(new GradientPaint(
+			sweepX - 45, oy, new Color(255, 255, 255, 0),
+			sweepX, oy + ph / 2f, midShine,
+			true
+		));
+		Polygon beam = new Polygon(
+			new int[]{sweepX - 35, sweepX + 20, sweepX + 65, sweepX + 10},
+			new int[]{oy, oy, oy + ph, oy + ph},
+			4
+		);
+		g2.fillPolygon(beam);
+		g2.setClip(prevClip);
 	}
 
 	private int drawMastheadAndHeadline(
@@ -810,6 +1015,7 @@ public class VarrockHeraldOverlay extends Overlay
 		HeraldEdition edition,
 		DropTier tier,
 		PressVisualProfile profile,
+		SkinColors skin,
 		Color liveGlow,
 		int ox,
 		int oy,
@@ -819,6 +1025,11 @@ public class VarrockHeraldOverlay extends Overlay
 		Font fSmall
 	)
 	{
+		if (profile.wantedPoster)
+		{
+			return drawWantedHeader(g2, edition, tier, profile, skin, liveGlow, ox, oy, pw, fMasthead, fHeadline, fSmall);
+		}
+
 		int yCur = oy + 10;
 
 		if (profile.bannerText != null)
@@ -833,13 +1044,13 @@ public class VarrockHeraldOverlay extends Overlay
 
 		// Masthead: THE VARROCK HERALD
 		g2.setFont(fMasthead);
-		g2.setColor(tier.getInkMain());
+		g2.setColor(skin.mastheadTitleCol);
 		String mastheadTitle = "THE VARROCK HERALD";
 		int mastW = g2.getFontMetrics().stringWidth(mastheadTitle);
 		drawCenteredString(g2, mastheadTitle, 0, yCur + 19);
 
 		g2.setFont(fSmall);
-		g2.setColor(tier.getInkMuted());
+		g2.setColor(skin.inkMuted);
 		int earMaxW = Math.max(48, (pw - mastW) / 2 - 18);
 		String dateStamp = formatMastheadDate(edition.getTimestamp(), config.mastheadDateFormat());
 		if (dateStamp != null)
@@ -857,30 +1068,159 @@ public class VarrockHeraldOverlay extends Overlay
 
 		// Double horizontal ink rules
 		int ruleY = yCur + 25;
-		g2.setColor(tier.isDarkEdition()
-			? (tier == DropTier.PET_UNTRADEABLE ? new Color(0xEA, 0xB3, 0x08) : liveGlow)
-			: tier.getInkMain());
+		g2.setColor(skin.mastheadRuleCol);
 		g2.fillRect(ox + 10, ruleY, pw - 20, 2);
 		g2.fillRect(ox + 10, ruleY + 3, pw - 20, 1);
 
 		// Screaming full-width headline featuring the player!
 		int headY = ruleY + 18;
 		g2.setFont(fHeadline);
-		Color headlineColor = profile.isDouble
-			? (tier.isDarkEdition() ? new Color(0xFD, 0xE0, 0x47) : tier.getAccent())
-			: (tier.isDarkEdition() ? liveGlow : tier.getAccent());
-		g2.setColor(headlineColor);
+		g2.setColor(skin.headlineCol);
 		drawCenteredString(g2, ellipsize(g2, edition.getHeadline(), pw - 26), 0, headY);
 
-		g2.setColor(tier.isDarkEdition() ? new Color(255, 240, 200, 56) : new Color(30, 22, 12, 72));
+		g2.setColor(skin.dividerCol);
 		g2.fillRect(ox + 10, headY + 6, pw - 20, 1);
 
 		return headY + 10;
 	}
 
+	private int drawWantedHeader(
+		Graphics2D g2,
+		HeraldEdition edition,
+		DropTier tier,
+		PressVisualProfile profile,
+		SkinColors skin,
+		Color liveGlow,
+		int ox,
+		int oy,
+		int pw,
+		Font fMasthead,
+		Font fHeadline,
+		Font fSmall
+	)
+	{
+		// Stark dark-crimson/charred WANTED header slab (completely distinct from newspaper masthead!)
+		int slabX = ox + 17;
+		int slabY = oy + 10;
+		int slabW = pw - 34;
+		int slabH = 29;
+
+		Color slabTop;
+		Color slabBot;
+		Color slabTrim;
+		if (tier == DropTier.MYTHIC || profile.isDouble)
+		{
+			slabTop = new Color(0x6D, 0x0F, 0x1C);
+			slabBot = new Color(0x3B, 0x08, 0x10);
+			slabTrim = liveGlow;
+		}
+		else if (tier == DropTier.PET_UNTRADEABLE)
+		{
+			slabTop = new Color(0x06, 0x4E, 0x3B);
+			slabBot = new Color(0x04, 0x2F, 0x24);
+			slabTrim = new Color(0xEA, 0xB3, 0x08);
+		}
+		else
+		{
+			slabTop = new Color(0x52, 0x12, 0x12);
+			slabBot = new Color(0x2D, 0x09, 0x09);
+			slabTrim = new Color(0xC2, 0x7A, 0x38);
+		}
+
+		g2.setPaint(new GradientPaint(0, slabY, slabTop, 0, slabY + slabH, slabBot));
+		g2.fillRect(slabX, slabY, slabW, slabH);
+		g2.setColor(slabTrim);
+		g2.setStroke(new BasicStroke(1.2f));
+		g2.drawRect(slabX, slabY, slabW, slabH);
+
+		// Bold wide-spaced WANTED title flanked by hand-crafted OSRS pixel Wilderness PK skulls
+		String titleText = profile.isDouble ? "2X WANTED" : "W A N T E D";
+		g2.setFont(fMasthead);
+		int titleW = g2.getFontMetrics().stringWidth(titleText);
+		g2.setColor(new Color(0, 0, 0, 145));
+		drawCenteredString(g2, titleText, 1, slabY + 23);
+		g2.setColor(tier == DropTier.PET_UNTRADEABLE ? new Color(0x6E, 0xE7, 0xB7) : new Color(0xFE, 0xF0, 0x8A));
+		drawCenteredString(g2, titleText, 0, slabY + 22);
+
+		int skullOffset = titleW / 2 + 16;
+		int skullCy = slabY + 14;
+		Color skullBone = tier == DropTier.PET_UNTRADEABLE
+			? new Color(0xA7, 0xF3, 0xD0)
+			: (tier == DropTier.MYTHIC || profile.isDouble ? liveGlow : new Color(0xF6, 0xEB, 0xD4));
+		Color skullOutline = new Color(0x18, 0x08, 0x06);
+		drawPixelWildySkull(g2, -skullOffset, skullCy, skullBone, skullOutline);
+		drawPixelWildySkull(g2, skullOffset, skullCy, skullBone, skullOutline);
+
+		// Left & Right metadata inside the dark WANTED slab (Wildy Level + Dead or Alive | Issue + Date)
+		g2.setFont(fSmall);
+		int earMaxW = Math.max(52, (slabW - (titleW + 52)) / 2 - 8);
+		String wildyLoc = edition.getWildernessLevel() > 0
+			? "LVL " + edition.getWildernessLevel() + " WILDY"
+			: "WILDERNESS";
+		g2.setColor(new Color(0xFC, 0xD3, 0x4D));
+		g2.drawString(ellipsize(g2, wildyLoc, earMaxW), slabX + 7, slabY + 12);
+		g2.setColor(new Color(0xE7, 0xD5, 0xB8));
+		g2.drawString(ellipsize(g2, "DEAD OR ALIVE", earMaxW), slabX + 7, slabY + 23);
+
+		String dateStamp = formatMastheadDate(edition.getTimestamp(), config.mastheadDateFormat());
+		if (dateStamp != null)
+		{
+			g2.setColor(new Color(0xFC, 0xD3, 0x4D));
+			drawRightString(g2, ellipsize(g2, "#" + edition.getIssueNumber(), earMaxW), slabX + slabW - 7, slabY + 12);
+			g2.setColor(new Color(0xE7, 0xD5, 0xB8));
+			drawRightString(g2, ellipsize(g2, dateStamp, earMaxW), slabX + slabW - 7, slabY + 23);
+		}
+		else
+		{
+			g2.setColor(new Color(0xFC, 0xD3, 0x4D));
+			drawRightString(g2, ellipsize(g2, "BOUNTY #" + edition.getIssueNumber(), earMaxW), slabX + slabW - 7, slabY + 18);
+		}
+
+		// Bold Bounty Reward & Headline ribbon directly under the dark WANTED slab
+		int headY = slabY + slabH + 17;
+		g2.setFont(fHeadline);
+		g2.setColor(skin.headlineCol);
+		drawCenteredString(g2, ellipsize(g2, edition.getHeadline(), pw - 28), 0, headY);
+
+		// Heavy charred double divider below headline
+		g2.setColor(skin.mastheadRuleCol);
+		g2.fillRect(ox + 12, headY + 5, pw - 24, 2);
+
+		return headY + 10;
+	}
+
+	private static void drawPixelWildySkull(Graphics2D g2, int cx, int cy, Color bone, Color outline)
+	{
+		// Crisp 13x14 OSRS-style Wilderness PK skull
+		int x = cx - 6;
+		int y = cy - 7;
+		g2.setColor(outline);
+		g2.fillRect(x + 2, y, 9, 1);
+		g2.fillRect(x + 1, y + 1, 11, 2);
+		g2.fillRect(x, y + 3, 13, 6);
+		g2.fillRect(x + 1, y + 9, 11, 2);
+		g2.fillRect(x + 2, y + 11, 9, 3);
+
+		g2.setColor(bone);
+		g2.fillRect(x + 2, y + 1, 9, 2);
+		g2.fillRect(x + 1, y + 3, 11, 5);
+		g2.fillRect(x + 2, y + 8, 9, 2);
+		g2.fillRect(x + 3, y + 10, 7, 3);
+
+		// Eye sockets, nose cavity, and jaw teeth
+		g2.setColor(outline);
+		g2.fillRect(x + 3, y + 4, 2, 3);
+		g2.fillRect(x + 8, y + 4, 2, 3);
+		g2.fillRect(x + 6, y + 7, 1, 2);
+		g2.fillRect(x + 4, y + 11, 1, 2);
+		g2.fillRect(x + 6, y + 11, 1, 2);
+		g2.fillRect(x + 8, y + 11, 1, 2);
+	}
+
 	private void drawSealOrStamp(
 		Graphics2D g2,
 		PressVisualProfile profile,
+		Color liveGlow,
 		int ox,
 		int oy,
 		int pw,
@@ -891,19 +1231,155 @@ public class VarrockHeraldOverlay extends Overlay
 	{
 		if (!profile.hasWaxSeal)
 		{
-			drawRareInkStamp(g2, ox + pw - 42, oy + ph - 27, fSmall);
+			if (profile.wantedPoster)
+			{
+				drawWantedInkStamp(g2, ox + pw - 44, oy + ph - 30, fSmall);
+			}
+			else
+			{
+				drawRareInkStamp(g2, ox + pw - 42, oy + ph - 27, fSmall);
+			}
 		}
-		else if (config.enableWaxSeal() && elapsed >= profile.stampMs && profile.sealImage != null)
+		else if (config.enableWaxSeal() && elapsed >= profile.stampMs)
 		{
 			double st = Math.min(1.0, (elapsed - profile.stampMs) / 140.0);
 			double sScale = 2.3 - 1.3 * (1.0 - Math.pow(1.0 - st, 3.0));
-			AffineTransform beforeSeal = g2.getTransform();
-			g2.translate(ox + pw - 26, oy + ph - 28);
-			g2.rotate(0.14);
-			g2.scale(sScale, sScale);
-			g2.drawImage(profile.sealImage, -26, -26, 52, 52, null);
-			g2.setTransform(beforeSeal);
+			if (profile.wantedPoster)
+			{
+				drawWantedBountyStamp(g2, profile, liveGlow, ox + pw - 39, oy + ph - 38, sScale, fSmall);
+			}
+			else if (profile.sealImage != null)
+			{
+				AffineTransform beforeSeal = g2.getTransform();
+				g2.translate(ox + pw - 26, oy + ph - 28);
+				g2.rotate(0.14);
+				g2.scale(sScale, sScale);
+				g2.drawImage(profile.sealImage, -26, -26, 52, 52, null);
+				g2.setTransform(beforeSeal);
+			}
 		}
+	}
+
+	/**
+	 * Bespoke animated circular Wilderness Skull-Crest Bounty Stamp (replaces the Varrock wax seal on Wanted Posters).
+	 */
+	private static void drawWantedBountyStamp(
+		Graphics2D g2,
+		PressVisualProfile profile,
+		Color liveGlow,
+		int sx,
+		int sy,
+		double scale,
+		Font fSmall
+	)
+	{
+		DropTier tier = profile.tier;
+		Color ringCol;
+		Color discFill;
+		Color ribbonFill;
+		Color textCol;
+		Color skullBone;
+		Color skullOutline;
+		String bannerLabel;
+
+		if (profile.isDouble)
+		{
+			ringCol = new Color(0xF5, 0x9E, 0x0B);
+			discFill = new Color(0x45, 0x0A, 0x0A, 218);
+			ribbonFill = new Color(0x99, 0x1B, 0x1B);
+			textCol = new Color(0xFE, 0xF0, 0x8A);
+			skullBone = liveGlow;
+			skullOutline = new Color(0x1C, 0x07, 0x06);
+			bannerLabel = "2X BOUNTY";
+		}
+		else if (tier == DropTier.MYTHIC)
+		{
+			ringCol = liveGlow;
+			discFill = new Color(0x3B, 0x0A, 0x0A, 224);
+			ribbonFill = new Color(0x88, 0x13, 0x37);
+			textCol = new Color(0xFE, 0xF0, 0x8A);
+			skullBone = liveGlow;
+			skullOutline = new Color(0x1C, 0x07, 0x06);
+			bannerLabel = "MYTHIC!";
+		}
+		else if (tier == DropTier.PET_UNTRADEABLE)
+		{
+			ringCol = new Color(0x10, 0xB9, 0x81);
+			discFill = new Color(0x06, 0x2B, 0x1E, 224);
+			ribbonFill = new Color(0x06, 0x5F, 0x46);
+			textCol = new Color(0xD1, 0xFA, 0xE5);
+			skullBone = new Color(0x6E, 0xE7, 0xB7);
+			skullOutline = new Color(0x04, 0x18, 0x11);
+			bannerLabel = "RELIC!";
+		}
+		else
+		{
+			// Epic & Legendary: distressed blood-crimson bounty ink stamp with crisp ivory skull
+			ringCol = new Color(0x99, 0x1B, 0x1B);
+			discFill = new Color(0xEC, 0xD2, 0xA8, 224);
+			ribbonFill = new Color(0x8B, 0x11, 0x11);
+			textCol = new Color(0xFE, 0xF0, 0x8A);
+			skullBone = new Color(0xFD, 0xF3, 0xDE);
+			skullOutline = new Color(0x6B, 0x0F, 0x0F);
+			bannerLabel = tier == DropTier.LEGENDARY ? "CLAIMED!" : "BOUNTY!";
+		}
+
+		AffineTransform before = g2.getTransform();
+		g2.translate(sx, sy);
+		g2.rotate(-0.22);
+		g2.scale(scale, scale);
+
+		int rOuter = 28;
+		int rInner = 23;
+
+		// Subtle stamp shadow + translucent stamp disc
+		g2.setColor(new Color(0, 0, 0, 88));
+		g2.fillOval(-rOuter + 2, -rOuter + 2, rOuter * 2, rOuter * 2);
+		g2.setColor(discFill);
+		g2.fillOval(-rOuter, -rOuter, rOuter * 2, rOuter * 2);
+
+		// Heavy double bounty seal rings
+		g2.setColor(ringCol);
+		g2.setStroke(new BasicStroke(2.4f));
+		g2.drawOval(-rOuter, -rOuter, rOuter * 2, rOuter * 2);
+		g2.setStroke(new BasicStroke(1.0f));
+		g2.drawOval(-rInner, -rInner, rInner * 2, rInner * 2);
+
+		// 8 rugged notch ticks between outer and inner ring (stamped sheriff/bounty crest feel)
+		for (int i = 0; i < 8; i++)
+		{
+			double a = i * (Math.PI / 4.0);
+			int x1 = (int) Math.round(Math.cos(a) * (rInner + 1));
+			int y1 = (int) Math.round(Math.sin(a) * (rInner + 1));
+			int x2 = (int) Math.round(Math.cos(a) * (rOuter - 1));
+			int y2 = (int) Math.round(Math.sin(a) * (rOuter - 1));
+			g2.drawLine(x1, y1, x2, y2);
+		}
+
+		// Centered crisp pixel OSRS Wilderness PK skull in upper half of seal
+		drawPixelWildySkull(g2, 0, -12, skullBone, skullOutline);
+
+		// Compact horizontal stamp banner ribbon cutting cleanly across the middle
+		int ribW = 60;
+		int ribY = -3;
+		int ribH = 12;
+		g2.setColor(new Color(0, 0, 0, 95));
+		g2.fillRect(-ribW / 2 + 1, ribY + 1, ribW, ribH);
+		g2.setColor(ribbonFill);
+		g2.fillRect(-ribW / 2, ribY, ribW, ribH);
+		g2.setColor(ringCol);
+		g2.setStroke(new BasicStroke(1.2f));
+		g2.drawRect(-ribW / 2, ribY, ribW, ribH);
+
+		g2.setFont(fSmall);
+		g2.setColor(textCol);
+		drawCenteredString(g2, bannerLabel, 0, 7);
+
+		// Lower stamp label cleanly centered inside the bottom arc with zero overlap
+		g2.setColor(ringCol);
+		drawCenteredString(g2, "WILDY", 0, 18);
+
+		g2.setTransform(before);
 	}
 
 	private static void drawCornerBadge(
@@ -1057,6 +1533,8 @@ public class VarrockHeraldOverlay extends Overlay
 		Graphics2D g2,
 		HeraldEdition edition,
 		DropTier tier,
+		SkinColors skin,
+		boolean wantedPoster,
 		int ox,
 		int pw,
 		int bodyY,
@@ -1076,12 +1554,12 @@ public class VarrockHeraldOverlay extends Overlay
 		int rightX = dividerX + 10;
 		int rightW = (ox + pw - 12) - rightX;
 
-		// Subtle vertical newspaper column rule
-		g2.setColor(tier.isDarkEdition() ? new Color(255, 240, 200, 52) : new Color(30, 22, 12, 66));
+		// Subtle vertical column rule
+		g2.setColor(skin.dividerCol);
 		g2.fillRect(dividerX, bodyY + 2, 1, bodyH - 4);
 
-		// LEFT: Large unboxed 3D character cutout + Player Name (with native Ironman icon only if Ironman)
-		drawUnboxedProtagonist(g2, leftColX, bodyY, leftColW, bodyH, edition, tier, now, fBold);
+		// LEFT: Large 3D character cutout + Player Name (mugshot corner ticks on Wanted Poster)
+		drawUnboxedProtagonist(g2, leftColX, bodyY, leftColW, bodyH, edition, tier, skin, wantedPoster, now, fBold);
 
 		// RIGHT TOP: Editorial Drop Callout (Unboxed Glowing Item Sprite + Full Untruncated Name + Value + Source/KC)
 		int itemRowY = bodyY + 2;
@@ -1107,14 +1585,21 @@ public class VarrockHeraldOverlay extends Overlay
 			itemFont = fRegular;
 			g2.setFont(itemFont);
 		}
-		g2.setColor(tier.getInkMain());
+		g2.setColor(skin.inkMain);
 		g2.drawString(ellipsize(g2, fullItemName, infoW), infoX, itemRowY + 13);
 
 		// Line 2: Value + Drop Rate (ellipsized safely so long untradeable labels never overflow right border)
 		g2.setFont(fBold);
-		String valStr = HeraldEdition.formatDropValue(drop);
-		g2.setColor(tier.isDarkEdition() ? tier.getGlow() : tier.getAccent());
-		g2.drawString(valStr, infoX, itemRowY + 27);
+		String rawValStr = HeraldEdition.formatDropValue(drop);
+		String valStr = (wantedPoster && !drop.isPet() && !drop.isUntradeable() && drop.getTotalValue() > 0L)
+			? "BOUNTY: " + rawValStr
+			: rawValStr;
+		if (g2.getFontMetrics().stringWidth(valStr) > infoW)
+		{
+			valStr = rawValStr;
+		}
+		g2.setColor(skin.valueCol);
+		g2.drawString(ellipsize(g2, valStr, infoW), infoX, itemRowY + 27);
 		if (drop.getDropRate() != null && !drop.getDropRate().isBlank())
 		{
 			int valW = g2.getFontMetrics().stringWidth(valStr);
@@ -1122,7 +1607,7 @@ public class VarrockHeraldOverlay extends Overlay
 			if (remW > 30)
 			{
 				g2.setFont(fSmall);
-				g2.setColor(tier.getInkMuted());
+				g2.setColor(skin.inkMuted);
 				String rateText = " • Rate: " + drop.getDropRate();
 				if (g2.getFontMetrics().stringWidth(rateText) > remW)
 				{
@@ -1132,35 +1617,55 @@ public class VarrockHeraldOverlay extends Overlay
 			}
 		}
 
-		// Line 3: Source + Full KC (plenty of room, never truncated!)
+		// Line 3: Source + Full KC (prefixed TARGET: on Wanted Poster for bounty dossier feel!)
 		g2.setFont(fSmall);
-		g2.setColor(tier.getInkMuted());
-		String srcKc = edition.getSourceName()
+		g2.setColor(skin.inkMuted);
+		String srcPrefix = wantedPoster ? "TARGET: " : "";
+		String srcKc = srcPrefix + edition.getSourceName()
 			+ (edition.getKillCount() > 0 ? String.format(Locale.US, " • KC %,d", edition.getKillCount()) : "");
 		g2.drawString(ellipsize(g2, srcKc, infoW), infoX, itemRowY + 41);
 
-		// Thin horizontal newspaper sub-rule separating item header from article copy
-		int ruleY = itemRowY + 47;
-		g2.setColor(tier.isDarkEdition() ? new Color(255, 240, 200, 48) : new Color(30, 22, 12, 58));
-		g2.fillRect(rightX, ruleY, rightW - 2, 1);
+		if (wantedPoster)
+		{
+			// Recessed Bounty Dossier intel box with crimson/gold left accent bar (distinct from flat newspaper copy!)
+			int boxY = itemRowY + 49;
+			int boxH = Math.max(36, (bodyY + bodyH - 18) - boxY);
+			int boxW = rightW - 24;
+			g2.setColor(tier.isDarkEdition() ? new Color(255, 224, 175, 16) : new Color(46, 20, 7, 30));
+			g2.fillRect(rightX, boxY, boxW, boxH);
+			g2.setColor(skin.headlineCol);
+			g2.fillRect(rightX, boxY, 3, boxH);
+			g2.setFont(fRegular);
+			g2.setColor(skin.inkMain);
+			drawWrappedText(g2, edition.getLeadCopy(), rightX + 8, boxY + 14, boxW - 14, 15, 3);
+		}
+		else
+		{
+			// Thin horizontal newspaper sub-rule separating item header from article copy
+			int ruleY = itemRowY + 47;
+			g2.setColor(skin.dividerCol);
+			g2.fillRect(rightX, ruleY, rightW - 2, 1);
 
-		// RIGHT BOTTOM: Curated OSRS Reporter Copy + Rotating NPC Quote (leaves clean corner for wax seal!)
-		g2.setFont(fRegular);
-		g2.setColor(tier.getInkMain());
-		drawWrappedText(g2, edition.getLeadCopy(), rightX, ruleY + 16, rightW - 36, 15, 3);
+			// RIGHT BOTTOM: Curated OSRS Reporter Copy + Rotating NPC Quote (leaves clean corner for wax seal!)
+			g2.setFont(fRegular);
+			g2.setColor(skin.inkMain);
+			drawWrappedText(g2, edition.getLeadCopy(), rightX, ruleY + 16, rightW - 36, 15, 3);
+		}
 
 		g2.setFont(fSmall);
-		g2.setColor(tier.getInkMuted());
+		g2.setColor(skin.inkMuted);
 		String quote = (edition.getNpcQuote() != null && !edition.getNpcQuote().isBlank())
 			? edition.getNpcQuote()
 			: "\"Read all about it!\" - Benny";
-		g2.drawString(ellipsize(g2, quote, rightW - 56), rightX, bodyY + bodyH - 4);
+		g2.drawString(ellipsize(g2, quote, rightW - 64), rightX, bodyY + bodyH - 4);
 	}
 
 	private void renderDoubleBody(
 		Graphics2D g2,
 		HeraldEdition edition,
 		DropTier tier,
+		SkinColors skin,
+		boolean wantedPoster,
 		int ox,
 		int pw,
 		int bodyY,
@@ -1178,26 +1683,26 @@ public class VarrockHeraldOverlay extends Overlay
 		int rightX = dividerX + 10;
 		int rightW = (ox + pw - 12) - rightX;
 
-		g2.setColor(tier.isDarkEdition() ? new Color(255, 240, 200, 52) : new Color(30, 22, 12, 66));
+		g2.setColor(skin.dividerCol);
 		g2.fillRect(dividerX, bodyY + 2, 1, bodyH - 4);
 
-		drawUnboxedProtagonist(g2, leftColX, bodyY, leftColW, bodyH, edition, tier, now, fBold);
+		drawUnboxedProtagonist(g2, leftColX, bodyY, leftColW, bodyH, edition, tier, skin, wantedPoster, now, fBold);
 
 		HeraldEdition.FeaturedDrop first = edition.getDrops().get(0);
 		HeraldEdition.FeaturedDrop second = edition.getDrops().get(1);
 
 		// Twin stacked loot rows on the right — balanced vertical spacing, full item names!
-		drawDoubleLootRow(g2, rightX, bodyY + 8, rightW, first, tier, now, fBold, fRegular, fSmall);
-		g2.setColor(tier.isDarkEdition() ? new Color(255, 240, 200, 40) : new Color(30, 22, 12, 48));
+		drawDoubleLootRow(g2, rightX, bodyY + 8, rightW, first, tier, skin, wantedPoster, now, fBold, fRegular, fSmall);
+		g2.setColor(skin.dividerCol);
 		g2.fillRect(rightX, bodyY + 55, rightW - 2, 1);
-		drawDoubleLootRow(g2, rightX, bodyY + 61, rightW, second, tier, now, fBold, fRegular, fSmall);
+		drawDoubleLootRow(g2, rightX, bodyY + 61, rightW, second, tier, skin, wantedPoster, now, fBold, fRegular, fSmall);
 
 		// Compact source + formatted KC footer in the right column
 		g2.setFont(fSmall);
-		g2.setColor(tier.getInkMuted());
+		g2.setColor(skin.inkMuted);
 		String srcLine = edition.getSourceName()
 			+ (edition.getKillCount() > 0 ? String.format(Locale.US, " • KC %,d", edition.getKillCount()) : "")
-			+ " — \"Double spoon!\"";
+			+ (wantedPoster ? " — \"Bank that now!\"" : " — \"Double spoon!\"");
 		g2.drawString(ellipsize(g2, srcLine, rightW - 50), rightX, bodyY + bodyH - 4);
 	}
 
@@ -1208,6 +1713,8 @@ public class VarrockHeraldOverlay extends Overlay
 		int w,
 		HeraldEdition.FeaturedDrop drop,
 		DropTier paperTier,
+		SkinColors skin,
+		boolean wantedPoster,
 		long now,
 		Font fBold,
 		Font fRegular,
@@ -1225,11 +1732,14 @@ public class VarrockHeraldOverlay extends Overlay
 		{
 			g2.setFont(fRegular);
 		}
-		g2.setColor(paperTier.getInkMain());
+		g2.setColor(skin.inkMain);
 		g2.drawString(ellipsize(g2, name, tw), tx, y + 16);
 
 		g2.setFont(fSmall);
-		g2.setColor(paperTier.isDarkEdition() ? drop.getTier().getGlow() : drop.getTier().getAccent());
+		Color rowValCol = paperTier.isDarkEdition()
+			? drop.getTier().getGlow()
+			: (wantedPoster ? SkinColors.wantedLightValueColor(drop.getTier()) : drop.getTier().getAccent());
+		g2.setColor(rowValCol);
 		String valLine = HeraldEdition.formatDropValue(drop)
 			+ (drop.getDropRate() != null && !drop.getDropRate().isBlank() ? " • " + drop.getDropRate() : "");
 		g2.drawString(ellipsize(g2, valLine, tw), tx, y + 32);
@@ -1312,6 +1822,8 @@ public class VarrockHeraldOverlay extends Overlay
 		int h,
 		HeraldEdition edition,
 		DropTier tier,
+		SkinColors skin,
+		boolean wantedPoster,
 		long now,
 		Font fBold
 	)
@@ -1321,24 +1833,85 @@ public class VarrockHeraldOverlay extends Overlay
 		int artH = h - captionH;
 		int artCenterY = y + artH / 2 - 2;
 
-		// Silky feathered vintage aura behind character cutout (never clipped by a smaller oval!)
-		Color glow = tier.getGlow();
-		float auraR = Math.min(w, artH) * 0.54f;
-		int auraSpan = (int) Math.ceil(auraR * 2.0f) + 2;
-		int peakAlpha = tier.isDarkEdition() ? 78 : 52;
-		RadialGradientPaint aura = new RadialGradientPaint(
-			new Point2D.Float(cx, artCenterY),
-			auraR,
-			new float[]{0f, 0.38f, 0.72f, 1f},
-			new Color[]{
-				new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), peakAlpha),
-				new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), peakAlpha / 2),
-				new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), Math.max(6, peakAlpha / 7)),
-				new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), 0)
+		if (wantedPoster)
+		{
+			// Recessed dark sepia-charcoal Wanted Mugshot frame with height-chart hash ticks & riveted nameplate!
+			int frameX = x + 4;
+			int frameY = y + 1;
+			int frameW = w - 8;
+			int frameH = h - 3;
+			int plaqueH = 20;
+			int photoH = frameH - plaqueH;
+
+			Color bgTop = tier == DropTier.PET_UNTRADEABLE
+				? new Color(0x0B, 0x1D, 0x15)
+				: (tier == DropTier.MYTHIC ? new Color(0x1D, 0x0C, 0x09) : new Color(0x32, 0x1D, 0x11));
+			Color bgBot = tier == DropTier.PET_UNTRADEABLE
+				? new Color(0x06, 0x10, 0x0C)
+				: (tier == DropTier.MYTHIC ? new Color(0x0E, 0x06, 0x05) : new Color(0x1C, 0x10, 0x09));
+			g2.setPaint(new GradientPaint(0, frameY, bgTop, 0, frameY + photoH, bgBot));
+			g2.fillRect(frameX, frameY, frameW, photoH);
+
+			// Subtle mugshot height-chart horizontal rule ticks behind character
+			g2.setColor(new Color(245, 222, 179, 18));
+			for (int ly = frameY + 12; ly < frameY + photoH - 6; ly += 13)
+			{
+				g2.fillRect(frameX + 4, ly, frameW - 8, 1);
+				g2.fillRect(frameX + 4, ly - 2, 4, 1);
+				g2.fillRect(frameX + frameW - 8, ly - 2, 4, 1);
 			}
-		);
-		g2.setPaint(aura);
-		g2.fillRect(cx - auraSpan / 2, artCenterY - auraSpan / 2, auraSpan, auraSpan);
+
+			// Warm crimson/emerald mugshot spotlight behind character
+			Color glow = tier == DropTier.PET_UNTRADEABLE ? tier.getGlow() : new Color(0xDC, 0x26, 0x26);
+			float auraR = Math.min(frameW, photoH) * 0.56f;
+			int auraSpan = (int) Math.ceil(auraR * 2.0f) + 2;
+			RadialGradientPaint aura = new RadialGradientPaint(
+				new Point2D.Float(cx, frameY + photoH / 2f),
+				auraR,
+				new float[]{0f, 0.45f, 1f},
+				new Color[]{
+					new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), 72),
+					new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), 26),
+					new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), 0)
+				}
+			);
+			Shape prevClip = g2.getClip();
+			g2.clipRect(frameX + 1, frameY + 1, frameW - 2, photoH - 2);
+			g2.setPaint(aura);
+			g2.fillRect(cx - auraSpan / 2, frameY + photoH / 2 - auraSpan / 2, auraSpan, auraSpan);
+			g2.setClip(prevClip);
+
+			// Outer mugshot woodcut frame + dark charred nameplate plaque at bottom
+			g2.setColor(new Color(0x1D, 0x0E, 0x07));
+			g2.fillRect(frameX, frameY + photoH, frameW, plaqueH);
+			g2.setColor(skin.borderOuter);
+			g2.setStroke(new BasicStroke(1.6f));
+			g2.drawRect(frameX, frameY, frameW, frameH);
+			g2.setColor(skin.borderInner);
+			g2.setStroke(new BasicStroke(1f));
+			g2.drawLine(frameX + 1, frameY + photoH, frameX + frameW - 1, frameY + photoH);
+		}
+		else
+		{
+			// Silky feathered vintage aura behind character cutout (never clipped by a smaller oval!)
+			Color glow = tier.getGlow();
+			float auraR = Math.min(w, artH) * 0.54f;
+			int auraSpan = (int) Math.ceil(auraR * 2.0f) + 2;
+			int peakAlpha = tier.isDarkEdition() ? 78 : 52;
+			RadialGradientPaint aura = new RadialGradientPaint(
+				new Point2D.Float(cx, artCenterY),
+				auraR,
+				new float[]{0f, 0.38f, 0.72f, 1f},
+				new Color[]{
+					new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), peakAlpha),
+					new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), peakAlpha / 2),
+					new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), Math.max(6, peakAlpha / 7)),
+					new Color(glow.getRed(), glow.getGreen(), glow.getBlue(), 0)
+				}
+			);
+			g2.setPaint(aura);
+			g2.fillRect(cx - auraSpan / 2, artCenterY - auraSpan / 2, auraSpan, auraSpan);
+		}
 
 		BufferedImage livePortrait = edition.getPortraitSnapshot();
 		if (livePortrait != null)
@@ -1350,10 +1923,17 @@ public class VarrockHeraldOverlay extends Overlay
 			int drawH = artH + 14;
 			int drawW = (int) Math.round(drawH * ((double) livePortrait.getWidth() / Math.max(1, livePortrait.getHeight())));
 			int drawX = cx - drawW / 2 + edition.getPortraitOffsetX();
-			// Lift portrait 5px above the name caption so feathered bottom fades cleanly into parchment with airy gap!
+			// Lift portrait cleanly above caption / mugshot nameplate
 			int drawY = (y + artH - 3) - drawH + edition.getPortraitOffsetY();
 			Shape prevClip = g2.getClip();
-			g2.clipRect(x - 2, y - 4, w + 4, artH + 4);
+			if (wantedPoster)
+			{
+				g2.clipRect(x + 6, y + 2, w - 12, h - 25);
+			}
+			else
+			{
+				g2.clipRect(x - 2, y - 4, w + 4, artH + 4);
+			}
 			g2.drawImage(livePortrait, drawX, drawY, drawW, drawH, null);
 			g2.setClip(prevClip);
 
@@ -1364,14 +1944,15 @@ public class VarrockHeraldOverlay extends Overlay
 		}
 		else
 		{
-			// Classic pixel adventurer bust fallback (also unboxed!)
+			// Classic pixel adventurer bust fallback
 			drawFallbackPixelHero(g2, cx, artCenterY + 6, edition.getAccountType());
 		}
 
-		// Clean bottom caption ribbon for Player Name (+ native OSRS Ironman icon ONLY for Ironman accounts!)
-		int nameY = y + h - 4;
+		// Bottom Player Name (+ native OSRS Ironman icon ONLY for Ironman accounts!)
+		int nameY = wantedPoster ? (y + h - 7) : (y + h - 4);
+		Color nameCol = wantedPoster ? new Color(0xFE, 0xF0, 0x8A) : skin.inkMain;
 		g2.setFont(fBold);
-		String pName = ellipsize(g2, edition.getPlayerName(), w - 18);
+		String pName = ellipsize(g2, edition.getPlayerName(), w - 20);
 		int nameW = g2.getFontMetrics().stringWidth(pName);
 
 		BufferedImage ironIcon = getNativeIronmanIcon(edition.getAccountType());
@@ -1382,13 +1963,13 @@ public class VarrockHeraldOverlay extends Overlay
 			int totalW = iconW + 3 + nameW;
 			int startX = cx - totalW / 2;
 			g2.drawImage(ironIcon, startX, nameY - iconH + 1, null);
-			g2.setColor(tier.getInkMain());
+			g2.setColor(nameCol);
 			g2.drawString(pName, startX + iconW + 3, nameY);
 		}
 		else
 		{
 			// Non-Ironman (Main): NO icon/dot at all — just clean name!
-			g2.setColor(tier.getInkMain());
+			g2.setColor(nameCol);
 			drawCenteredString(g2, pName, cx, nameY);
 		}
 	}
@@ -1599,22 +2180,68 @@ public class VarrockHeraldOverlay extends Overlay
 	 */
 	private void drawRareInkStamp(Graphics2D g2, int sx, int sy, Font fSmall)
 	{
+		drawEditorialInkStamp(
+			g2,
+			sx,
+			sy,
+			fSmall,
+			"VERIFIED",
+			DropTier.RARE.getStampLabel(),
+			new Color(0x1D, 0x4E, 0xD8, 155),
+			new Color(0x1D, 0x4E, 0xD8, 110),
+			new Color(0x1E, 0x3A, 0x8A, 185),
+			new Color(0x1D, 0x4E, 0xD8, 150)
+		);
+	}
+
+	/**
+	 * Blood-crimson rubber bounty stamp for Rare Wilderness Wanted Posters.
+	 */
+	private void drawWantedInkStamp(Graphics2D g2, int sx, int sy, Font fSmall)
+	{
+		drawEditorialInkStamp(
+			g2,
+			sx,
+			sy,
+			fSmall,
+			"BOUNTY",
+			"CLAIMED",
+			new Color(0x8B, 0x11, 0x11, 175),
+			new Color(0x8B, 0x11, 0x11, 125),
+			new Color(0x7F, 0x1D, 0x1D, 210),
+			new Color(0x99, 0x1B, 0x1B, 180)
+		);
+	}
+
+	private static void drawEditorialInkStamp(
+		Graphics2D g2,
+		int sx,
+		int sy,
+		Font fSmall,
+		String topLine,
+		String bottomLine,
+		Color outerBorder,
+		Color innerBorder,
+		Color topInk,
+		Color bottomInk
+	)
+	{
 		AffineTransform before = g2.getTransform();
 		g2.translate(sx, sy);
 		g2.rotate(-0.16);
 
-		g2.setColor(new Color(0x1D, 0x4E, 0xD8, 155));
+		g2.setColor(outerBorder);
 		g2.setStroke(new BasicStroke(1.6f));
 		g2.drawRect(-31, -12, 62, 24);
-		g2.setColor(new Color(0x1D, 0x4E, 0xD8, 110));
+		g2.setColor(innerBorder);
 		g2.setStroke(new BasicStroke(0.9f));
 		g2.drawRect(-28, -9, 56, 18);
 
 		g2.setFont(fSmall);
-		g2.setColor(new Color(0x1E, 0x3A, 0x8A, 185));
-		drawCenteredString(g2, "VERIFIED", 0, -1);
-		g2.setColor(new Color(0x1D, 0x4E, 0xD8, 150));
-		drawCenteredString(g2, DropTier.RARE.getStampLabel(), 0, 8);
+		g2.setColor(topInk);
+		drawCenteredString(g2, topLine, 0, -1);
+		g2.setColor(bottomInk);
+		drawCenteredString(g2, bottomLine, 0, 8);
 
 		g2.setTransform(before);
 	}
@@ -1763,11 +2390,168 @@ public class VarrockHeraldOverlay extends Overlay
 		}
 	}
 
+	private static final class SkinColors
+	{
+		final Color paperTop;
+		final Color paperBottom;
+		final Color inkMain;
+		final Color inkMuted;
+		final Color borderOuter;
+		final Color borderInner;
+		final Color mastheadTitleCol;
+		final Color mastheadRuleCol;
+		final Color headlineCol;
+		final Color valueCol;
+		final Color dividerCol;
+		final Color tickerBg;
+		final Color skullBoneCol;
+
+		private SkinColors(
+			Color paperTop,
+			Color paperBottom,
+			Color inkMain,
+			Color inkMuted,
+			Color borderOuter,
+			Color borderInner,
+			Color mastheadTitleCol,
+			Color mastheadRuleCol,
+			Color headlineCol,
+			Color valueCol,
+			Color dividerCol,
+			Color tickerBg,
+			Color skullBoneCol
+		)
+		{
+			this.paperTop = paperTop;
+			this.paperBottom = paperBottom;
+			this.inkMain = inkMain;
+			this.inkMuted = inkMuted;
+			this.borderOuter = borderOuter;
+			this.borderInner = borderInner;
+			this.mastheadTitleCol = mastheadTitleCol;
+			this.mastheadRuleCol = mastheadRuleCol;
+			this.headlineCol = headlineCol;
+			this.valueCol = valueCol;
+			this.dividerCol = dividerCol;
+			this.tickerBg = tickerBg;
+			this.skullBoneCol = skullBoneCol;
+		}
+
+		static Color wantedLightValueColor(DropTier tier)
+		{
+			switch (tier)
+			{
+				case RARE:
+					return new Color(0x16, 0x3A, 0x7A);
+				case EPIC:
+					return new Color(0x58, 0x1C, 0x87);
+				case LEGENDARY:
+					return new Color(0x8A, 0x2C, 0x00);
+				case PET_UNTRADEABLE:
+					return new Color(0x06, 0x5F, 0x46);
+				default:
+					return new Color(0x88, 0x13, 0x37);
+			}
+		}
+
+		static SkinColors resolve(DropTier tier, boolean isDouble, boolean wantedPoster, Color liveGlow)
+		{
+			if (!wantedPoster)
+			{
+				Color innerRule = tier.isDarkEdition()
+					? (tier == DropTier.PET_UNTRADEABLE ? new Color(0xEA, 0xB3, 0x08, 180) : liveGlow)
+					: new Color(30, 22, 12, 115);
+				Color mastRule = tier.isDarkEdition()
+					? (tier == DropTier.PET_UNTRADEABLE ? new Color(0xEA, 0xB3, 0x08) : liveGlow)
+					: tier.getInkMain();
+				Color headline = isDouble
+					? (tier.isDarkEdition() ? new Color(0xFD, 0xE0, 0x47) : tier.getAccent())
+					: (tier.isDarkEdition() ? liveGlow : tier.getAccent());
+				Color value = tier.isDarkEdition() ? tier.getGlow() : tier.getAccent();
+				Color divider = tier.isDarkEdition() ? new Color(255, 240, 200, 52) : new Color(30, 22, 12, 66);
+				Color ticker = tier.isDarkEdition() ? new Color(255, 240, 200, 30) : new Color(30, 22, 12, 30);
+				return new SkinColors(
+					tier.getPaperTop(),
+					tier.getPaperBottom(),
+					tier.getInkMain(),
+					tier.getInkMuted(),
+					tier.getBorderColor(),
+					innerRule,
+					tier.getInkMain(),
+					mastRule,
+					headline,
+					value,
+					divider,
+					ticker,
+					tier.getInkMain()
+				);
+			}
+
+			if (tier == DropTier.MYTHIC)
+			{
+				return new SkinColors(
+					new Color(0x2A, 0x16, 0x10),
+					new Color(0x15, 0x0B, 0x08),
+					new Color(0xFD, 0xED, 0xD3),
+					new Color(0xD6, 0xBA, 0x96),
+					new Color(0x9A, 0x34, 0x12),
+					liveGlow,
+					new Color(0xFD, 0xE6, 0x8A),
+					liveGlow,
+					isDouble ? new Color(0xFD, 0xE0, 0x47) : liveGlow,
+					liveGlow,
+					new Color(254, 215, 170, 56),
+					new Color(254, 215, 170, 28),
+					liveGlow
+				);
+			}
+
+			if (tier == DropTier.PET_UNTRADEABLE)
+			{
+				Color emerald = new Color(0x6E, 0xE7, 0xB7);
+				Color gold = new Color(0xEA, 0xB3, 0x08);
+				return new SkinColors(
+					new Color(0x13, 0x23, 0x1A),
+					new Color(0x0A, 0x14, 0x0F),
+					new Color(0xF3, 0xF8, 0xF1),
+					new Color(0xB7, 0xD6, 0xC4),
+					new Color(0xB4, 0x53, 0x09),
+					new Color(0xEA, 0xB3, 0x08, 190),
+					new Color(0xFD, 0xE6, 0x8A),
+					gold,
+					isDouble ? new Color(0xFD, 0xE0, 0x47) : emerald,
+					emerald,
+					new Color(234, 179, 8, 56),
+					new Color(234, 179, 8, 28),
+					emerald
+				);
+			}
+
+			// Light Wilderness Wanted Poster: sun-baked weathered kraft parchment + blood-crimson WANTED ink
+			return new SkinColors(
+				new Color(0xCF, 0xA8, 0x75),
+				new Color(0xAC, 0x82, 0x4C),
+				new Color(0x1D, 0x10, 0x07),
+				new Color(0x49, 0x2B, 0x16),
+				new Color(0x3B, 0x1E, 0x0C),
+				new Color(0x73, 0x3A, 0x18),
+				new Color(0x7A, 0x0E, 0x0E),
+				new Color(0x3B, 0x1E, 0x0C),
+				new Color(0x8A, 0x11, 0x11),
+				wantedLightValueColor(tier),
+				new Color(48, 24, 10, 82),
+				new Color(48, 24, 10, 38),
+				new Color(0xF6, 0xEB, 0xD4)
+			);
+		}
+	}
+
 	private static final class PressVisualProfile
 	{
 		final DropTier tier;
 		final boolean isDouble;
 		final boolean compactWilderness;
+		final boolean wantedPoster;
 		final long landMs;
 		final long stampMs;
 		final double stampJolt;
@@ -1790,6 +2574,7 @@ public class VarrockHeraldOverlay extends Overlay
 			DropTier tier,
 			boolean isDouble,
 			boolean compactWilderness,
+			boolean wantedPoster,
 			long landMs,
 			long stampMs,
 			double stampJolt,
@@ -1812,6 +2597,7 @@ public class VarrockHeraldOverlay extends Overlay
 			this.tier = tier;
 			this.isDouble = isDouble;
 			this.compactWilderness = compactWilderness;
+			this.wantedPoster = wantedPoster;
 			this.landMs = landMs;
 			this.stampMs = stampMs;
 			this.stampJolt = stampJolt;
@@ -1835,6 +2621,7 @@ public class VarrockHeraldOverlay extends Overlay
 			DropTier tier,
 			boolean isDouble,
 			boolean compactWilderness,
+			boolean wantedPoster,
 			BufferedImage crimsonSeal,
 			BufferedImage emeraldSeal
 		)
@@ -1842,17 +2629,57 @@ public class VarrockHeraldOverlay extends Overlay
 			boolean highTierOrDouble = tier.getIntensity() >= DropTier.LEGENDARY.getIntensity() || isDouble;
 			boolean heavySlam = isDouble || tier == DropTier.MYTHIC;
 			boolean emerald = tier.isEmeraldSeal() && !isDouble;
-			String bannerText = isDouble
-				? "★ EXTRA! EXTRA! DOUBLE JACKPOT SPECIAL EDITION ★"
-				: tier.getEditionBanner();
-			Color bannerColor = isDouble
-				? new Color(0x88, 0x13, 0x37)
-				: (tier.isDarkEdition() ? tier.getAccent() : tier.getBorderColor());
+			String bannerText;
+			Color bannerColor;
+			if (wantedPoster)
+			{
+				if (isDouble)
+				{
+					bannerText = "★ DOUBLE WILDERNESS BOUNTY • EXTRA! ★";
+					bannerColor = new Color(0x7F, 0x1D, 0x1D);
+				}
+				else
+				{
+					switch (tier)
+					{
+						case MYTHIC:
+							bannerText = "★ HIGH-RISK BOUNTY • BANK IMMEDIATELY! ★";
+							bannerColor = new Color(0x7F, 0x1D, 0x1D);
+							break;
+						case PET_UNTRADEABLE:
+							bannerText = "★ PRICELESS WILDERNESS RELIC • BOUNTY ★";
+							bannerColor = new Color(0x06, 0x5F, 0x46);
+							break;
+						case LEGENDARY:
+							bannerText = "★ GOLDEN BOUNTY NOTICE • EXTRA! ★";
+							bannerColor = new Color(0x7C, 0x2D, 0x12);
+							break;
+						case EPIC:
+							bannerText = "WILDERNESS BOUNTY BOARD • FEROX ENCLAVE";
+							bannerColor = new Color(0x4A, 0x1D, 0x1F);
+							break;
+						default:
+							bannerText = null;
+							bannerColor = new Color(0x3B, 0x1E, 0x0C);
+							break;
+					}
+				}
+			}
+			else
+			{
+				bannerText = isDouble
+					? "★ EXTRA! EXTRA! DOUBLE JACKPOT SPECIAL EDITION ★"
+					: tier.getEditionBanner();
+				bannerColor = isDouble
+					? new Color(0x88, 0x13, 0x37)
+					: (tier.isDarkEdition() ? tier.getAccent() : tier.getBorderColor());
+			}
 
 			return new PressVisualProfile(
 				tier,
 				isDouble,
 				compactWilderness,
+				wantedPoster,
 				compactWilderness ? 260L : landingDurationFor(tier, isDouble),
 				compactWilderness ? 560L : stampDelayFor(tier, isDouble),
 				stampJoltFor(tier, isDouble),

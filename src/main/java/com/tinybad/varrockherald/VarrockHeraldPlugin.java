@@ -32,7 +32,9 @@ import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.CommandExecuted;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.HitsplatApplied;
+import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.VarbitID;
+import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.chat.ChatMessageManager;
 import net.runelite.client.chat.QueuedMessage;
@@ -78,6 +80,7 @@ public class VarrockHeraldPlugin extends Plugin
 	private static final int PREVIEW_BANDOS_CHESTPLATE = 11832;
 	private static final int PREVIEW_TWISTED_BOW = 20997;
 	private static final int PREVIEW_OLMLET = 20851;
+	private static final int PREVIEW_VOIDWAKER_GEM = 27687;
 
 	@Inject
 	private Client client;
@@ -189,6 +192,7 @@ public class VarrockHeraldPlugin extends Plugin
 			config,
 			this::triggerPreviewTier,
 			this::triggerPreviewDouble,
+			this::triggerPreviewWanted,
 			this::replayEdition,
 			() -> openInGameItemSearch(true),
 			() -> openInGameItemSearch(false)
@@ -540,6 +544,14 @@ public class VarrockHeraldPlugin extends Plugin
 			case "double":
 			case "twin":
 				triggerPreviewDouble();
+				break;
+			case "wanted":
+			case "wildy":
+			case "wilderness":
+				String subArg = (event.getArguments() != null && event.getArguments().length > 1)
+					? event.getArguments()[1].toLowerCase(Locale.ROOT)
+					: "";
+				triggerPreviewWantedVariant(subArg);
 				break;
 			default:
 				triggerPreviewTier(DropTier.MYTHIC);
@@ -978,7 +990,19 @@ public class VarrockHeraldPlugin extends Plugin
 	)
 	{
 		int issueNo = historyStore.nextIssueNumber();
-		HeraldEdition edition = HeraldEdition.create(issueNo, playerName, accountType, source, kc, newClog, drops);
+		boolean wildy = isInWilderness();
+		int wildyLevel = wildy ? getWildernessLevel() : 0;
+		HeraldEdition edition = HeraldEdition.create(
+			issueNo,
+			playerName,
+			accountType,
+			source,
+			kc,
+			newClog,
+			drops,
+			wildy,
+			wildyLevel
+		);
 		attachLocalPortrait(edition);
 
 		for (HeraldEdition.FeaturedDrop d : drops)
@@ -993,7 +1017,6 @@ public class VarrockHeraldPlugin extends Plugin
 			p.rebuildArchiveTab();
 		}
 
-		boolean wildy = isInWilderness();
 		VarrockHeraldConfig.WildernessMode wildyMode = config.wildernessMode();
 		String chatSuffix = "";
 
@@ -1044,6 +1067,8 @@ public class VarrockHeraldPlugin extends Plugin
 			String source = previewSourceFor(tier);
 			int kc = previewKcFor(tier);
 			int issueNo = historyStore.peekNextIssueNumber();
+			boolean wildy = isInWilderness();
+			int wildyLevel = wildy ? getWildernessLevel() : 0;
 
 			HeraldEdition edition = HeraldEdition.create(
 				issueNo,
@@ -1052,10 +1077,12 @@ public class VarrockHeraldPlugin extends Plugin
 				source,
 				kc,
 				tier.getIntensity() >= 3,
-				Collections.singletonList(sample)
+				Collections.singletonList(sample),
+				wildy,
+				wildyLevel
 			);
 			attachLocalPortrait(edition);
-			overlay.enqueue(edition, true, false, resolveOverlayPlacement(isInWilderness(), config.wildernessMode()));
+			overlay.enqueue(edition, true, false, resolveOverlayPlacement(wildy, config.wildernessMode()));
 			if (config.localChatAnnouncement())
 			{
 				sendLocalChatAnnouncement(edition, "");
@@ -1077,6 +1104,8 @@ public class VarrockHeraldPlugin extends Plugin
 			}
 			int accountType = getLocalAccountType();
 			int issueNo = historyStore.peekNextIssueNumber();
+			boolean wildy = isInWilderness();
+			int wildyLevel = wildy ? getWildernessLevel() : 0;
 
 			List<HeraldEdition.FeaturedDrop> pair = List.of(
 				buildPreviewDrop(DropTier.MYTHIC),
@@ -1089,10 +1118,105 @@ public class VarrockHeraldPlugin extends Plugin
 				"Chambers of Xeric",
 				142,
 				true,
-				pair
+				pair,
+				wildy,
+				wildyLevel
 			);
 			attachLocalPortrait(edition);
-			overlay.enqueue(edition, true, false, resolveOverlayPlacement(isInWilderness(), config.wildernessMode()));
+			overlay.enqueue(edition, true, false, resolveOverlayPlacement(wildy, config.wildernessMode()));
+			if (config.localChatAnnouncement())
+			{
+				sendLocalChatAnnouncement(edition, "");
+			}
+		});
+	}
+
+	public void triggerPreviewWanted()
+	{
+		triggerPreviewWantedVariant("");
+	}
+
+	private void triggerPreviewWantedVariant(String variant)
+	{
+		if (!config.enablePreviewMode())
+		{
+			return;
+		}
+		clientThread.invokeLater(() ->
+		{
+			if (!running || !config.enablePreviewMode())
+			{
+				return;
+			}
+			int accountType = getLocalAccountType();
+			int issueNo = historyStore.peekNextIssueNumber();
+			boolean forceCompact = "compact".equals(variant) || "chat".equals(variant);
+			boolean isDouble = "double".equals(variant) || "twin".equals(variant);
+
+			List<HeraldEdition.FeaturedDrop> drops;
+			boolean newClog = true;
+			if (isDouble)
+			{
+				drops = List.of(
+					new HeraldEdition.FeaturedDrop(
+						PREVIEW_VOIDWAKER_GEM, "Voidwaker gem", 1, 42_500_000L, DropTier.LEGENDARY,
+						false, false, filterStore.isWhitelistedName("Voidwaker gem"), "1/912"
+					),
+					buildPreviewDrop(DropTier.PET_UNTRADEABLE)
+				);
+			}
+			else if ("rare".equals(variant))
+			{
+				drops = Collections.singletonList(buildPreviewDrop(DropTier.RARE));
+				newClog = false;
+			}
+			else if ("epic".equals(variant))
+			{
+				drops = Collections.singletonList(buildPreviewDrop(DropTier.EPIC));
+				newClog = false;
+			}
+			else if ("mythic".equals(variant))
+			{
+				drops = Collections.singletonList(buildPreviewDrop(DropTier.MYTHIC));
+			}
+			else if ("pet".equals(variant))
+			{
+				drops = Collections.singletonList(buildPreviewDrop(DropTier.PET_UNTRADEABLE));
+			}
+			else
+			{
+				drops = Collections.singletonList(new HeraldEdition.FeaturedDrop(
+					PREVIEW_VOIDWAKER_GEM,
+					"Voidwaker gem",
+					1,
+					42_500_000L,
+					DropTier.LEGENDARY,
+					false,
+					false,
+					filterStore.isWhitelistedName("Voidwaker gem"),
+					"1/912"
+				));
+			}
+
+			int liveWildyLevel = isInWilderness() ? getWildernessLevel() : 0;
+			int previewLevel = liveWildyLevel > 0 ? liveWildyLevel : 29;
+			HeraldEdition edition = HeraldEdition.create(
+				issueNo,
+				PREVIEW_PLAYER_NAME,
+				accountType,
+				"Spindel",
+				318,
+				newClog,
+				drops,
+				true,
+				previewLevel
+			);
+			attachLocalPortrait(edition);
+
+			VarrockHeraldOverlay.Placement placement = forceCompact
+				? VarrockHeraldOverlay.Placement.ABOVE_CHATBOX
+				: resolveOverlayPlacement(isInWilderness(), config.wildernessMode());
+			overlay.enqueue(edition, true, false, placement);
 			if (config.localChatAnnouncement())
 			{
 				sendLocalChatAnnouncement(edition, "");
@@ -1297,6 +1421,64 @@ public class VarrockHeraldPlugin extends Plugin
 		catch (Exception ignored)
 		{
 			return false;
+		}
+	}
+
+	private int getWildernessLevel()
+	{
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			return 0;
+		}
+		try
+		{
+			Widget w = client.getWidget(InterfaceID.PvpIcons.WILDERNESSLEVEL);
+			if (w == null || w.isHidden())
+			{
+				return 0;
+			}
+			return parseWildernessLevelText(w.getText());
+		}
+		catch (Exception ignored)
+		{
+			return 0;
+		}
+	}
+
+	static int parseWildernessLevelText(String rawText)
+	{
+		if (rawText == null || rawText.isBlank())
+		{
+			return 0;
+		}
+		String clean = Text.removeTags(rawText.replace("<br>", " "));
+		int idx = clean.toLowerCase(Locale.ROOT).indexOf("level:");
+		String scan = idx >= 0 ? clean.substring(idx + 6) : clean;
+		StringBuilder digits = new StringBuilder();
+		for (int i = 0; i < scan.length(); i++)
+		{
+			char c = scan.charAt(i);
+			if (Character.isDigit(c))
+			{
+				digits.append(c);
+			}
+			else if (digits.length() > 0)
+			{
+				break;
+			}
+		}
+		if (digits.length() == 0)
+		{
+			return 0;
+		}
+		try
+		{
+			int level = Integer.parseInt(digits.toString());
+			return (level > 0 && level <= 60) ? level : 0;
+		}
+		catch (NumberFormatException ignored)
+		{
+			return 0;
 		}
 	}
 

@@ -32,14 +32,15 @@ Celebrate high-value drops (including duplicate drops), pets, rare untradeables,
 - **Side Panel: Archive & Visual Item Filters**
   - **Archive tab**: Per-account front-page clippings history with tier filtering, one-click `Read` replay, and optional `Enable Preview & Test Tools` (disabled by default) for live tier previews and `::herald` commands.
   - **Items & Filters tab**: In-game chatbox item search (`+ Whitelist` / `+ Blacklist`) with real item icons, plus a searchable, transparent list of all built-in curated rare untradeables with one-click `Mute` / `Unmute`.
-- **CC0 Audio & Custom Sound Overrides**
-  - Includes 5 CC0 fanfares and an original wax seal stamp sound.
+- **Bundled Audio & Custom Sound Overrides**
+  - Includes 5 tier fanfares (CC0 / CC BY 3.0; see `AUDIO_CREDITS.md`) and an original wax seal stamp sound.
   - To override any sound with your own `.wav` file, place files named `rare.wav`, `epic.wav`, `legendary.wav`, `mythic.wav`, `pet.wav`, or `stamp.wav` in:
     `~/.runelite/plugin-data/varrock-herald/sounds/`
 - **Silent Peak-Moment Auto-Screenshots**
   - Optionally saves screenshots cleanly into `Varrock Herald/` at the peak visual moment (after the wax seal lands, never on previews or archive replays).
 - **Wilderness & Combat Safety**
   - **Wilderness Display Mode** (default `Above Chatbox`): Automatically relocates Wilderness drops to a compact, glare-free bottom-left broadsheet above your chatbox (`Above Chatbox`), fits them directly over the chatbox (`Over Chatbox`) for zero 3D viewport obstruction, holds them until you leave the Wilderness (`Delay Until Safe`), or silently archives them (`Archive Only`).
+  - **Wilderness Wanted Poster** (enabled by default): Styles drops earned inside the Wilderness as a scorched horizontal Wanted Bounty Poster with pixel Wilderness PK skulls, live Wilderness level (`LVL XX WILDY`), recessed mugshot frame, and a custom skull bounty stamp (while preserving your Wilderness placement and safety rules).
   - **Fade on Mouse Hover** (enabled by default): Smoothly fades the newspaper to low opacity whenever your mouse moves over it so you can see and click straight through.
   - **Dismiss on Damage** (enabled by default): Immediately fades out the active newspaper if you take real damage (`> 0`, ignoring heals and 0-damage blocks) while keeping the drop saved in your Archive.
 
@@ -55,5 +56,5 @@ Celebrate high-value drops (including duplicate drops), pets, rare untradeables,
 ## Credits & Licensing
 
 - **Code & Original Pixel Art** (`icon.png`, `panel_icon.png`, `seal_crimson.png`, `seal_emerald.png`): Licensed under BSD 2-Clause (see `LICENSE`).
-- **Audio Effects**: CC0 1.0 Public Domain / original synthesized asset (see `AUDIO_CREDITS.md`).
+- **Audio Effects**: CC0 1.0 Public Domain, CC BY 3.0, and original synthesized asset (see `AUDIO_CREDITS.md`).
 - **Offline Drop Rate Dataset** (`drop-rates.json`): Derived from the [Old School RuneScape Wiki](https://oldschool.runescape.wiki/), licensed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).

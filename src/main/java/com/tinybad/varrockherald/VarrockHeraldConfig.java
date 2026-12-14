@@ -503,11 +503,23 @@ public interface VarrockHeraldConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "wildernessWantedPoster",
+		name = "Wilderness Wanted Poster",
+		description = "Style drops earned inside the Wilderness as a scorched horizontal Wanted Bounty Poster (keeps your chosen Wilderness placement and safety rules).",
+		section = safetySection,
+		position = 1
+	)
+	default boolean wildernessWantedPoster()
+	{
+		return true;
+	}
+
+	@ConfigItem(
 		keyName = "fadeOnHover",
 		name = "Fade on Mouse Hover",
 		description = "Smoothly fade the newspaper to low opacity whenever your mouse moves over it so you can see and click straight through.",
 		section = safetySection,
-		position = 1
+		position = 2
 	)
 	default boolean fadeOnHover()
 	{
@@ -519,7 +531,7 @@ public interface VarrockHeraldConfig extends Config
 		name = "Dismiss on Damage",
 		description = "Immediately fade out the active newspaper if you take damage (damage > 0, ignoring heals and 0-damage blocks). Drops remain saved in your Archive.",
 		section = safetySection,
-		position = 2
+		position = 3
 	)
 	default boolean dismissOnDamage()
 	{

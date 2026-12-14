@@ -85,6 +85,29 @@ public final class HeraldCopywriter
 		"\"What a lovely little follower!\" - Gertrude"
 	);
 
+	private static final List<String> WILDERNESS_GENERAL_POOL = Arrays.asList(
+		"Ferox Enclave scouts confirm {player} seized {item} deep in the Wilderness.",
+		"Keep that seed pod ready: {player} just pocketed {value} from {source}!",
+		"Bounty board updated after {player} relieved {source} of {item}.",
+		"Witnesses advise {player} to sprint straight south with that {item}."
+	);
+
+	private static final List<String> WILDERNESS_TICKERS = Arrays.asList(
+		"FEROX ENCLAVE NOTICE • BANK YOUR LOOT IMMEDIATELY",
+		"WILDERNESS DITCH BULLETIN • WATCH FOR TBERS & FREEZES",
+		"EMBLEM TRADER: \"NO REFUNDS IF YOU GET SMITED\"",
+		"BOUNTY BOARD ALERT • ROYAL SEED POD RECOMMENDED",
+		"MAGE ARENA FORECAST: TELEBLOCKED WITH A CHANCE OF CLAWS",
+		"CHAOS ALTAR WARNING • KEEP PROTECT ITEM ON AT ALL TIMES"
+	);
+
+	private static final List<String> WILDERNESS_NPC_QUOTES = Arrays.asList(
+		"\"Bank that before a clan logs in!\" - Emblem Trader",
+		"\"High risk, high reward.\" - Mandrith",
+		"\"Do not forget Protect Item!\" - Krystilia",
+		"\"I'll hold your lost gear if it goes south.\" - Perdu"
+	);
+
 	private HeraldCopywriter()
 	{
 	}
@@ -99,6 +122,22 @@ public final class HeraldCopywriter
 		DropTier tier,
 		boolean isPet,
 		boolean isDouble
+	)
+	{
+		return pickLeadCopy(player, source, item, valueText, kc, rateDenominator, tier, isPet, isDouble, false);
+	}
+
+	public static String pickLeadCopy(
+		String player,
+		String source,
+		String item,
+		String valueText,
+		int kc,
+		int rateDenominator,
+		DropTier tier,
+		boolean isPet,
+		boolean isDouble,
+		boolean wilderness
 	)
 	{
 		// 1. Boss / Raid specific Easter-egg pool (70% priority hit when matched!)
@@ -135,13 +174,19 @@ public final class HeraldCopywriter
 			return fill(pickTemplateRespectingContext(GRAND_JACKPOT_POOL, kc, valueText), player, source, item, valueText, kc);
 		}
 
-		// 3. General pool fallback
-		return fill(pickTemplateRespectingContext(GENERAL_POOL, kc, valueText), player, source, item, valueText, kc);
+		// 3. General pool fallback (Wilderness bounty dispatch when inside the Wilderness)
+		List<String> fallbackPool = wilderness ? WILDERNESS_GENERAL_POOL : GENERAL_POOL;
+		return fill(pickTemplateRespectingContext(fallbackPool, kc, valueText), player, source, item, valueText, kc);
 	}
 
 	public static String pickTicker()
 	{
 		return pickRandom(TICKERS);
+	}
+
+	public static String pickWildernessTicker()
+	{
+		return pickRandom(WILDERNESS_TICKERS);
 	}
 
 	public static String pickNpcQuote()
@@ -160,6 +205,20 @@ public final class HeraldCopywriter
 		else if (tradeable)
 		{
 			pool.addAll(TRADEABLE_ONLY_NPC_QUOTES);
+		}
+		return pickRandom(pool);
+	}
+
+	public static String pickWildernessNpcQuote(boolean tradeable, boolean isPet)
+	{
+		if (isPet)
+		{
+			return pickRandom(PET_NPC_QUOTES);
+		}
+		java.util.List<String> pool = new java.util.ArrayList<>(WILDERNESS_NPC_QUOTES);
+		if (tradeable)
+		{
+			pool.add("\"Gz! Now tele out!\" - Ferox Guard");
 		}
 		return pickRandom(pool);
 	}
@@ -274,6 +333,38 @@ public final class HeraldCopywriter
 		if (s.contains("wintertodt"))
 		{
 			return List.of("East brazier cheers! Still no consensus on \"Why fletch?\" at KC {kc}.");
+		}
+		if (s.contains("spindel") || s.contains("venenatis"))
+		{
+			return Arrays.asList(
+				"Silkwebs dodged and PKers outrun--{player} escapes the spider lair with {item}!",
+				"Deep Wilderness arachnids surrender {item} to {player} at KC {kc}."
+			);
+		}
+		if (s.contains("calvar'ion") || s.contains("vet'ion"))
+		{
+			return Arrays.asList(
+				"Lightning dodged, hellhounds silenced: {player} claims {item} at KC {kc}!",
+				"Undead warlord falls as {player} sprints south clutching {item}."
+			);
+		}
+		if (s.contains("artio") || s.contains("callisto"))
+		{
+			return Arrays.asList(
+				"Bear traps avoided and {item} secured--{player} heads straight for Ferox!",
+				"Wilderness scouts spot {player} hauling {item} out of the bear den at KC {kc}."
+			);
+		}
+		if (s.contains("revenant"))
+		{
+			return Arrays.asList(
+				"Revenant Caves erupt in panic as {player} teleports out with {item}!",
+				"Ghostly looters outmaneuvered: {player} scores {value} in the caves."
+			);
+		}
+		if (s.contains("scorpia") || s.contains("chaos elemental") || s.contains("chaos fanatic") || s.contains("crazy archaeologist"))
+		{
+			return List.of("Deep Wildy gamble pays off! {player} bags {item} from {source} at KC {kc}.");
 		}
 		if (s.contains("clue scroll") || s.contains("casket"))
 		{

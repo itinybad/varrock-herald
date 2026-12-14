@@ -50,6 +50,7 @@ public class VarrockHeraldPanel extends PluginPanel
 	private final VarrockHeraldConfig config;
 	private final Consumer<DropTier> testTierCallback;
 	private final Runnable testDoubleCallback;
+	private final Runnable testWantedCallback;
 	private final Consumer<HeraldEdition> replayCallback;
 	private final Runnable addWhitelistSearchCallback;
 	private final Runnable addBlacklistSearchCallback;
@@ -112,6 +113,7 @@ public class VarrockHeraldPanel extends PluginPanel
 		VarrockHeraldConfig config,
 		Consumer<DropTier> testTierCallback,
 		Runnable testDoubleCallback,
+		Runnable testWantedCallback,
 		Consumer<HeraldEdition> replayCallback,
 		Runnable addWhitelistSearchCallback,
 		Runnable addBlacklistSearchCallback
@@ -124,6 +126,7 @@ public class VarrockHeraldPanel extends PluginPanel
 		this.config = config;
 		this.testTierCallback = testTierCallback;
 		this.testDoubleCallback = testDoubleCallback;
+		this.testWantedCallback = testWantedCallback;
 		this.replayCallback = replayCallback;
 		this.addWhitelistSearchCallback = addWhitelistSearchCallback;
 		this.addBlacklistSearchCallback = addBlacklistSearchCallback;
@@ -246,6 +249,7 @@ public class VarrockHeraldPanel extends PluginPanel
 		btnGrid.add(makeActionButton("Pet / Rare", new Color(0x04, 0x78, 0x57), () -> testTierCallback.accept(DropTier.PET_UNTRADEABLE)));
 		btnGrid.add(makeActionButton("Double!", new Color(0xD9, 0x77, 0x06), testDoubleCallback));
 		previewCard.add(btnGrid, BorderLayout.CENTER);
+		previewCard.add(makeActionButton("Wildy Wanted Poster", new Color(0x7F, 0x1D, 0x1D), testWantedCallback), BorderLayout.SOUTH);
 		previewSection.add(previewCard);
 		previewSection.add(Box.createVerticalStrut(6));
 		previewSection.setVisible(config.enablePreviewMode());
@@ -725,7 +729,8 @@ public class VarrockHeraldPanel extends PluginPanel
 		info.add(topLine);
 
 		String valStr = HeraldEdition.formatCombinedDisplay(edition) + (edition.isDoubleEdition() ? " [2x]" : "");
-		JLabel midLine = new JLabel(valStr + (edition.isNewCollectionLog() ? " ★CLOG" : ""));
+		String badges = (edition.isNewCollectionLog() ? " ★CLOG" : "") + (edition.isWilderness() ? " [WILDY]" : "");
+		JLabel midLine = new JLabel(valStr + badges);
 		midLine.setFont(FontManager.getRunescapeSmallFont());
 		midLine.setForeground(stripe);
 		info.add(midLine);

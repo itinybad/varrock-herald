@@ -404,6 +404,37 @@ public class DropRatesTest
 		Assert.assertTrue(VarrockHeraldPlugin.shouldTakeScreenshot(DropTier.LEGENDARY, DropTier.LEGENDARY));
 	}
 
+	@Test
+	public void testWildernessWantedPosterMetadataAndLevelParsing()
+	{
+		Assert.assertEquals(29, VarrockHeraldPlugin.parseWildernessLevelText("Level: 29"));
+		Assert.assertEquals(35, VarrockHeraldPlugin.parseWildernessLevelText("<col=ffff00>Level: 35</col><br>71-126"));
+		Assert.assertEquals(1, VarrockHeraldPlugin.parseWildernessLevelText("Level: 1"));
+		Assert.assertEquals(0, VarrockHeraldPlugin.parseWildernessLevelText("Safe Zone"));
+		Assert.assertEquals(0, VarrockHeraldPlugin.parseWildernessLevelText(""));
+		Assert.assertEquals(0, VarrockHeraldPlugin.parseWildernessLevelText(null));
+
+		HeraldEdition.FeaturedDrop gem = new HeraldEdition.FeaturedDrop(
+			27687, "Voidwaker gem", 1, 42_500_000L, DropTier.LEGENDARY, false, false, false, "1/912"
+		);
+		HeraldEdition wildyEdition = HeraldEdition.create(
+			42, "TinyBad", 0, "Spindel", 318, true, java.util.Collections.singletonList(gem), true, 29
+		);
+		Assert.assertTrue(wildyEdition.isWilderness());
+		Assert.assertEquals(29, wildyEdition.getWildernessLevel());
+		Assert.assertTrue(wildyEdition.getHeadline().contains("BOUNTY"));
+		Assert.assertNotNull(wildyEdition.getTickerText());
+		Assert.assertFalse(wildyEdition.getTickerText().isBlank());
+		Assert.assertNotNull(wildyEdition.getNpcQuote());
+		Assert.assertFalse(wildyEdition.getNpcQuote().isBlank());
+
+		HeraldEdition normalEdition = HeraldEdition.create(
+			43, "TinyBad", 0, "Vorkath", 120, false, java.util.Collections.singletonList(gem)
+		);
+		Assert.assertFalse(normalEdition.isWilderness());
+		Assert.assertEquals(0, normalEdition.getWildernessLevel());
+	}
+
 	private static VarrockHeraldPlugin.PendingDrop pending(
 		String source,
 		String name,

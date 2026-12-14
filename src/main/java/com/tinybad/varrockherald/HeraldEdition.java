@@ -22,6 +22,8 @@ public class HeraldEdition
 	private DropTier primaryTier;
 	private boolean newCollectionLog;
 	private boolean wishListed;
+	private boolean wilderness;
+	private int wildernessLevel; // 0 if unknown or outside Wilderness
 	private String headline;
 	private String leadCopy;
 	private String tickerText;
@@ -116,6 +118,21 @@ public class HeraldEdition
 		List<FeaturedDrop> drops
 	)
 	{
+		return create(issueNumber, playerName, accountType, sourceName, killCount, newClog, drops, false, 0);
+	}
+
+	public static HeraldEdition create(
+		int issueNumber,
+		String playerName,
+		int accountType,
+		String sourceName,
+		int killCount,
+		boolean newClog,
+		List<FeaturedDrop> drops,
+		boolean wilderness,
+		int wildernessLevel
+	)
+	{
 		String safePlayer = (playerName == null || playerName.isBlank()) ? "Adventurer" : playerName.trim();
 		String safeSource = (sourceName == null || sourceName.isBlank()) ? "Gielinor" : sourceName.trim();
 
@@ -153,7 +170,7 @@ public class HeraldEdition
 		long totalGp = drops.stream().mapToLong(d -> Math.max(0L, d.getTotalValue())).sum();
 		String valStr = totalGp > 0L ? formatGp(totalGp) : "";
 
-		String headline = buildHeadline(safePlayer, safeSource, lead, bestTier, isDouble);
+		String headline = buildHeadline(safePlayer, safeSource, lead, bestTier, isDouble, wilderness);
 		String leadCopy = HeraldCopywriter.pickLeadCopy(
 			safePlayer,
 			safeSource,
@@ -163,11 +180,14 @@ public class HeraldEdition
 			leadRateDenom,
 			bestTier,
 			lead.isPet(),
-			isDouble
+			isDouble,
+			wilderness
 		);
-		String ticker = HeraldCopywriter.pickTicker();
+		String ticker = wilderness ? HeraldCopywriter.pickWildernessTicker() : HeraldCopywriter.pickTicker();
 		boolean hasTradeableDrop = drops.stream().anyMatch(d -> !d.isPet() && !d.isUntradeable() && d.getTotalValue() > 0L);
-		String npcQuote = HeraldCopywriter.pickNpcQuote(hasTradeableDrop, lead.isPet() && !isDouble);
+		String npcQuote = wilderness
+			? HeraldCopywriter.pickWildernessNpcQuote(hasTradeableDrop, lead.isPet() && !isDouble)
+			: HeraldCopywriter.pickNpcQuote(hasTradeableDrop, lead.isPet() && !isDouble);
 
 		return new HeraldEdition(
 			issueNumber,
@@ -179,6 +199,8 @@ public class HeraldEdition
 			bestTier,
 			newClog,
 			anyWishListed,
+			wilderness,
+			Math.max(0, wildernessLevel),
 			headline,
 			leadCopy,
 			ticker,
@@ -190,17 +212,40 @@ public class HeraldEdition
 		);
 	}
 
-	private static String buildHeadline(String player, String source, FeaturedDrop lead, DropTier tier, boolean isDouble)
+	private static String buildHeadline(
+		String player,
+		String source,
+		FeaturedDrop lead,
+		DropTier tier,
+		boolean isDouble,
+		boolean wilderness
+	)
 	{
 		String p = player.toUpperCase(Locale.ROOT);
 		if (isDouble)
 		{
-			return p + " HITS DOUBLE JACKPOT AT " + source.toUpperCase(Locale.ROOT) + "!!";
+			return wilderness
+				? p + " CLAIMS DOUBLE BOUNTY AT " + source.toUpperCase(Locale.ROOT) + "!!"
+				: p + " HITS DOUBLE JACKPOT AT " + source.toUpperCase(Locale.ROOT) + "!!";
 		}
 		String item = lead.getItemName().toUpperCase(Locale.ROOT);
 		if (lead.isPet())
 		{
 			return p + " FOLLOWED BY " + item + "!";
+		}
+		if (wilderness)
+		{
+			switch (tier)
+			{
+				case MYTHIC:
+					return p + " ESCAPES WITH " + item + "!!";
+				case LEGENDARY:
+					return p + " CLAIMS " + item + " BOUNTY!";
+				case PET_UNTRADEABLE:
+					return p + " SEIZES " + item + "!";
+				default:
+					return p + " LOOTS " + item + "!";
+			}
 		}
 		switch (tier)
 		{
