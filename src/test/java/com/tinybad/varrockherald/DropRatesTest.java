@@ -372,7 +372,8 @@ public class DropRatesTest
 		Assert.assertTrue(tracker.recordKillCountFromChat("Amount of rifts you have closed: 300."));
 		Assert.assertEquals(300, tracker.resolveKillCount("Guardians of the Rift"));
 
-		Assert.assertTrue(tracker.recordNewClogFromChat("New item added to your collection log: Vorki"));
+		Assert.assertEquals("Vorki", KillCountTracker.extractNewClogItemName("New item added to your collection log: Vorki"));
+		Assert.assertTrue(tracker.recordNewClogItem("Vorki"));
 		RareUntradeables.PetInfo pet = tracker.resolveRecentClogPet();
 		Assert.assertNotNull(pet);
 		Assert.assertEquals("Vorki", pet.getName());
@@ -382,6 +383,58 @@ public class DropRatesTest
 		Assert.assertEquals("Venator shard", KillCountTracker.extractNewClogItemName("New item added to your collection log: Venator\u00A0shard"));
 		Assert.assertTrue(tracker.recordNewClogItem("Venator\u00A0shard"));
 		Assert.assertTrue(tracker.consumeNewClogFlag("Venator shard"));
+
+		// Charged/variant item matching (e.g. CLog "Black mask" vs drop "Black mask (10)")
+		Assert.assertTrue(KillCountTracker.clogItemNamesMatch("Black mask (10)", "Black mask"));
+		Assert.assertTrue(KillCountTracker.clogItemNamesMatch("Pharaoh's sceptre (uncharged)", "Pharaoh's sceptre"));
+		Assert.assertFalse(KillCountTracker.clogItemNamesMatch("Dragon platelegs", "Dragon plateskirt"));
+		Assert.assertTrue(tracker.recordNewClogItem("Black mask"));
+		Assert.assertTrue(tracker.consumeNewClogFlag("Black mask (10)"));
+
+		// Collection Log Overview VarP ring-buffer diff (single, simultaneous double, 0-clog first/double unlock, and late hydration rejection)
+		Assert.assertEquals(
+			List.of(19589),
+			VarrockHeraldPlugin.extractNewlyShiftedClogItemIds(11832, 5000, new int[]{19589, 11832, 4151, 4087}, 5010, 5000)
+		);
+		Assert.assertEquals(
+			List.of(20851, 20997),
+			VarrockHeraldPlugin.extractNewlyShiftedClogItemIds(11832, 5000, new int[]{20851, 20997, 11832, 4151}, 5010, 5010)
+		);
+		Assert.assertEquals(
+			List.of(19589),
+			VarrockHeraldPlugin.extractNewlyShiftedClogItemIds(0, 0, new int[]{19589, 0, 0, 0}, 5010, 0)
+		);
+		Assert.assertEquals(
+			List.of(20851, 20997),
+			VarrockHeraldPlugin.extractNewlyShiftedClogItemIds(0, 0, new int[]{20851, 20997, 0, 0}, 5010, 5010)
+		);
+		// Late baseline hydration of an established account (prevItem0 == 0, multiple historical slots) -> must return empty!
+		Assert.assertTrue(
+			VarrockHeraldPlugin.extractNewlyShiftedClogItemIds(0, 0, new int[]{19589, 11832, 4151, 4087}, 5010, 4900).isEmpty()
+		);
+		Assert.assertTrue(
+			VarrockHeraldPlugin.extractNewlyShiftedClogItemIds(0, 0, new int[]{19589, 11832, 0, 0}, 5010, 4900).isEmpty()
+		);
+		// Stale/older date jump rejected
+		Assert.assertTrue(
+			VarrockHeraldPlugin.extractNewlyShiftedClogItemIds(99999, 5050, new int[]{19589, 11832, 4151, 4087}, 5010, 4900).isEmpty()
+		);
+		Assert.assertTrue(
+			VarrockHeraldPlugin.extractNewlyShiftedClogItemIds(19589, 5010, new int[]{19589, 11832, 4151, 4087}, 5010, 5000).isEmpty()
+		);
+		Assert.assertTrue(
+			VarrockHeraldPlugin.extractNewlyShiftedClogItemIds(11832, 5000, new int[]{0, 0, 0, 0}, 0, 0).isEmpty()
+		);
+
+		// Native popup notification item extraction (including <br> inside wrapped item names)
+		Assert.assertEquals(
+			"Heavy frame",
+			VarrockHeraldPlugin.extractClogNotificationItemName("New item:<br><br><col=ffffff>Heavy frame</col>")
+		);
+		Assert.assertEquals(
+			"Dragon platelegs",
+			VarrockHeraldPlugin.extractClogNotificationItemName("New item:<br><col=ffffff>Dragon<br>platelegs</col>")
+		);
 
 		tracker.reset();
 		Assert.assertEquals(-1, tracker.resolveKillCount("Vorkath"));

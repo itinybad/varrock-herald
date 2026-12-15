@@ -20,7 +20,7 @@ public class HeraldEdition
 	private String sourceName;
 	private int killCount; // -1 if unknown
 	private DropTier primaryTier;
-	private boolean newCollectionLog;
+	private volatile boolean newCollectionLog;
 	private boolean wishListed;
 	private boolean wilderness;
 	private int wildernessLevel; // 0 if unknown or outside Wilderness

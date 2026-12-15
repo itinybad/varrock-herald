@@ -30,9 +30,12 @@ import net.runelite.api.Player;
 import net.runelite.api.events.BeforeRender;
 import net.runelite.api.events.ChatMessage;
 import net.runelite.api.events.CommandExecuted;
+import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
 import net.runelite.api.events.HitsplatApplied;
+import net.runelite.api.events.ScriptPreFired;
 import net.runelite.api.gameval.InterfaceID;
+import net.runelite.api.gameval.VarPlayerID;
 import net.runelite.api.gameval.VarbitID;
 import net.runelite.api.widgets.Widget;
 import net.runelite.client.callback.ClientThread;
@@ -72,6 +75,13 @@ public class VarrockHeraldPlugin extends Plugin
 	private static final String ORIGIN_SERVER_NPC_LOOT = "SERVER_NPC";
 	private static final long SAFE_EXIT_DELAY_MS = 1200L;
 	private static final int MAX_DEFERRED_WILDERNESS_EDITIONS = 15;
+	private static final int CLOG_VARP_BASELINE_TICKS = 3;
+	private static final int[] CLOG_RECENT_ITEM_VARPS = {
+		VarPlayerID.COLLECTION_OVERVIEW_LAST_ITEM0,
+		VarPlayerID.COLLECTION_OVERVIEW_LAST_ITEM1,
+		VarPlayerID.COLLECTION_OVERVIEW_LAST_ITEM2,
+		VarPlayerID.COLLECTION_OVERVIEW_LAST_ITEM3
+	};
 
 	// Iconic OSRS Item IDs & cheeky placeholder RSN for one-click live preview buttons
 	private static final String PREVIEW_PLAYER_NAME = "Anyone But You";
@@ -134,11 +144,17 @@ public class VarrockHeraldPlugin extends Plugin
 	private NavigationButton navButton;
 
 	// ClientThread-owned collaborators & session state
-	private KillCountTracker killCountTracker;
-	private ClogPopupSuppressor clogSuppressor;
+	private volatile KillCountTracker killCountTracker;
+	private volatile ClogPopupSuppressor clogSuppressor;
 	private final Map<String, DedupEntry> dedupLootKeys = new HashMap<>();
+	private final Set<String> seenClogUnlocks = new HashSet<>();
 	private final List<HeraldEdition> deferredWildernessEditions = new ArrayList<>();
 	private long safeExitDetectedMs = 0L;
+	private long clogSessionStartMs = 0L;
+	private boolean clogVarpBaselineReady = false;
+	private int clogVarpStableTicks = 0;
+	private int lastClogOverviewItem0 = 0;
+	private int lastClogOverviewDate0 = 0;
 	private volatile boolean running = false;
 	private final AtomicInteger sessionGeneration = new AtomicInteger(0);
 
@@ -250,8 +266,19 @@ public class VarrockHeraldPlugin extends Plugin
 			clogSuppressor.reset();
 		}
 		dedupLootKeys.clear();
+		seenClogUnlocks.clear();
 		deferredWildernessEditions.clear();
 		safeExitDetectedMs = 0L;
+		resetClogVarpBaseline();
+	}
+
+	private void resetClogVarpBaseline()
+	{
+		clogVarpBaselineReady = false;
+		clogVarpStableTicks = 0;
+		lastClogOverviewItem0 = 0;
+		lastClogOverviewDate0 = 0;
+		clogSessionStartMs = System.currentTimeMillis();
 	}
 
 	@Subscribe
@@ -451,11 +478,33 @@ public class VarrockHeraldPlugin extends Plugin
 	}
 
 	@Subscribe
+	public void onGameStateChanged(GameStateChanged event)
+	{
+		GameState state = event.getGameState();
+		// Never reset on GameState.LOADING (chunk boundary / teleport / raid room transition keeps VarPs intact)
+		if (state != GameState.LOGGED_IN && state != GameState.LOADING)
+		{
+			resetClogVarpBaseline();
+		}
+	}
+
+	@Subscribe
+	public void onScriptPreFired(ScriptPreFired event)
+	{
+		ClogPopupSuppressor suppressor = clogSuppressor;
+		if (suppressor != null)
+		{
+			suppressor.onScriptPreFired(event.getScriptId());
+		}
+	}
+
+	@Subscribe
 	public void onBeforeRender(BeforeRender event)
 	{
-		if (clogSuppressor != null)
+		ClogPopupSuppressor suppressor = clogSuppressor;
+		if (suppressor != null)
 		{
-			clogSuppressor.onBeforeRender(isInWilderness());
+			suppressor.onBeforeRender(isInWilderness());
 		}
 	}
 
@@ -467,6 +516,9 @@ public class VarrockHeraldPlugin extends Plugin
 		dedupLootKeys.entrySet().removeIf(e -> now - e.getValue().timestampMs > 5000L);
 		killCountTracker.expireStale(now);
 		clogSuppressor.expireStale(now);
+
+		// Poll Collection Log Overview VarPs once per tick (after all VarP packets for this tick have landed)
+		pollCollectionLogOverviewVarps();
 
 		// Deliver held Wilderness editions once the player is safely outside the Wilderness
 		if (!deferredWildernessEditions.isEmpty() && client.getGameState() == GameState.LOGGED_IN)
@@ -686,9 +738,75 @@ public class VarrockHeraldPlugin extends Plugin
 		}
 	}
 
+	private void pollCollectionLogOverviewVarps()
+	{
+		if (client.getGameState() != GameState.LOGGED_IN)
+		{
+			return;
+		}
+		int item0 = client.getVarpValue(VarPlayerID.COLLECTION_OVERVIEW_LAST_ITEM0);
+		int date0 = client.getVarpValue(VarPlayerID.COLLECTION_OVERVIEW_LAST_ITEM0_DATE);
+
+		if (!clogVarpBaselineReady)
+		{
+			if (item0 != lastClogOverviewItem0 || date0 != lastClogOverviewDate0)
+			{
+				lastClogOverviewItem0 = item0;
+				lastClogOverviewDate0 = date0;
+				clogVarpStableTicks = 0;
+			}
+			else
+			{
+				clogVarpStableTicks++;
+				if (clogVarpStableTicks >= CLOG_VARP_BASELINE_TICKS)
+				{
+					clogVarpBaselineReady = true;
+				}
+			}
+			return;
+		}
+
+		if (item0 <= 0 || item0 == lastClogOverviewItem0)
+		{
+			return;
+		}
+
+		int[] currentSlots = new int[CLOG_RECENT_ITEM_VARPS.length];
+		for (int i = 0; i < CLOG_RECENT_ITEM_VARPS.length; i++)
+		{
+			currentSlots[i] = client.getVarpValue(CLOG_RECENT_ITEM_VARPS[i]);
+		}
+		int date1 = client.getVarpValue(VarPlayerID.COLLECTION_OVERVIEW_LAST_ITEM1_DATE);
+		List<Integer> newlyUnlocked = extractNewlyShiftedClogItemIds(
+			lastClogOverviewItem0,
+			lastClogOverviewDate0,
+			currentSlots,
+			date0,
+			date1
+		);
+		lastClogOverviewItem0 = item0;
+		lastClogOverviewDate0 = date0;
+
+		for (int rawItemId : newlyUnlocked)
+		{
+			int canonId = itemManager.canonicalize(rawItemId);
+			ItemComposition comp = itemManager.getItemComposition(canonId);
+			if (comp != null && comp.getName() != null && !comp.getName().isBlank() && !"null".equalsIgnoreCase(comp.getName()))
+			{
+				handleNewClogDetected(comp.getName());
+			}
+		}
+	}
+
 	private void handleNewClogDetected(String itemName)
 	{
-		if (itemName == null || itemName.isBlank())
+		String key = KillCountTracker.normalizeItemKey(itemName);
+		if (key.isEmpty())
+		{
+			return;
+		}
+		// An account can unlock each Collection Log entry at most once; ignore duplicate signals across Chat / Popup / VarP
+		if (!seenClogUnlocks.add(key))
 		{
 			return;
 		}
@@ -699,29 +817,31 @@ public class VarrockHeraldPlugin extends Plugin
 
 	private void stampRecentEditionAsNewClog(String itemName)
 	{
-		String normalizedTarget = itemName.replace('\u00A0', ' ').trim();
-		if (normalizedTarget.isEmpty())
+		if (KillCountTracker.normalizeItemKey(itemName).isEmpty())
 		{
 			return;
 		}
 		long now = System.currentTimeMillis();
 		for (HeraldEdition edition : historyStore.getEditions())
 		{
-			if (now - edition.getTimestamp() > 5_000L)
+			if (now - edition.getTimestamp() > 15_000L || edition.getTimestamp() < clogSessionStartMs)
 			{
 				break;
 			}
-			if (edition.isNewCollectionLog() || edition.getDrops() == null)
+			if (edition.getDrops() == null)
 			{
 				continue;
 			}
 			for (HeraldEdition.FeaturedDrop drop : edition.getDrops())
 			{
-				String dropName = drop.getItemName();
-				if (dropName != null && dropName.replace('\u00A0', ' ').trim().equalsIgnoreCase(normalizedTarget))
+				if (KillCountTracker.clogItemNamesMatch(drop.getItemName(), itemName))
 				{
-					edition.setNewCollectionLog(true);
 					killCountTracker.consumeNewClogFlag(itemName);
+					if (edition.isNewCollectionLog())
+					{
+						return;
+					}
+					edition.setNewCollectionLog(true);
 					historyStore.persist();
 					VarrockHeraldPanel p = panel;
 					if (p != null)
@@ -855,9 +975,10 @@ public class VarrockHeraldPlugin extends Plugin
 			{
 				for (PendingDrop p : group)
 				{
-					if (p.drop.getItemName() != null)
+					String key = KillCountTracker.normalizeItemKey(p.drop.getItemName());
+					if (!key.isEmpty())
 					{
-						publishedKeys.add(p.drop.getItemName().trim().toLowerCase(Locale.ROOT));
+						publishedKeys.add(key);
 					}
 				}
 			}
@@ -865,13 +986,10 @@ public class VarrockHeraldPlugin extends Plugin
 			for (PendingDrop p : batch)
 			{
 				String name = p.drop.getItemName();
-				if (name != null)
+				String key = KillCountTracker.normalizeItemKey(name);
+				if (!key.isEmpty() && !publishedKeys.contains(key))
 				{
-					String key = name.trim().toLowerCase(Locale.ROOT);
-					if (!publishedKeys.contains(key))
-					{
-						clogSuppressor.markSkipped(name, flushNow);
-					}
+					clogSuppressor.markSkipped(name, flushNow);
 				}
 			}
 
@@ -1524,6 +1642,58 @@ public class VarrockHeraldPlugin extends Plugin
 	static String extractClogNotificationItemName(String notificationMainText)
 	{
 		return ClogPopupSuppressor.extractClogNotificationItemName(notificationMainText);
+	}
+
+	static List<Integer> extractNewlyShiftedClogItemIds(
+		int prevItem0,
+		int prevDate0,
+		int[] currentSlots,
+		int date0,
+		int date1
+	)
+	{
+		if (currentSlots == null || currentSlots.length == 0 || currentSlots[0] <= 0 || currentSlots[0] == prevItem0)
+		{
+			return Collections.emptyList();
+		}
+		if (prevItem0 <= 0)
+		{
+			// Brand-new 0-CLog account: single first unlock [A, 0, 0, 0]
+			if (currentSlots.length < 2 || currentSlots[1] <= 0)
+			{
+				return Collections.singletonList(currentSlots[0]);
+			}
+			// Simultaneous double first-ever unlock [B, A, 0, 0] with matching timestamp
+			if ((currentSlots.length < 3 || currentSlots[2] <= 0) && date0 > 0 && date0 == date1)
+			{
+				return List.of(currentSlots[0], currentSlots[1]);
+			}
+			// Otherwise this is late baseline hydration of an established account (e.g. slow login / UI sync) -> do not fire
+			return Collections.emptyList();
+		}
+
+		for (int i = 1; i < currentSlots.length; i++)
+		{
+			if (currentSlots[i] == prevItem0)
+			{
+				List<Integer> shifted = new ArrayList<>(i);
+				for (int j = 0; j < i; j++)
+				{
+					if (currentSlots[j] > 0)
+					{
+						shifted.add(currentSlots[j]);
+					}
+				}
+				return shifted;
+			}
+		}
+
+		// Fallback if 4+ unlocks shifted prevItem0 out of the 4-slot window (require non-decreasing date if dates are populated)
+		if (prevDate0 > 0 && date0 > 0 && date0 < prevDate0)
+		{
+			return Collections.emptyList();
+		}
+		return Collections.singletonList(currentSlots[0]);
 	}
 
 	private String getLocalPlayerName()

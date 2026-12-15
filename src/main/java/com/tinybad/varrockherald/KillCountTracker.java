@@ -14,8 +14,8 @@ import net.runelite.client.config.ConfigManager;
 final class KillCountTracker
 {
 	private static final long BOSS_SOURCE_TTL_MS = 10_000L;
-	private static final long CLOG_CONSUME_TTL_MS = 6_000L;
-	private static final long CLOG_EXPIRE_TTL_MS = 10_000L;
+	private static final long CLOG_CONSUME_TTL_MS = 10_000L;
+	private static final long CLOG_EXPIRE_TTL_MS = 15_000L;
 
 	// Chat message regexes for KC & Collection Log (covers Raids, Minigames, Bosses & Clues)
 	private static final Pattern KC_PREFIX_PATTERN = Pattern.compile(
@@ -115,19 +115,44 @@ final class KillCountTracker
 		return null;
 	}
 
-	boolean recordNewClogFromChat(String cleanMessage)
+	static String normalizeItemKey(String raw)
 	{
-		String itemName = extractNewClogItemName(cleanMessage);
-		return itemName != null && recordNewClogItem(itemName);
+		if (raw == null)
+		{
+			return "";
+		}
+		return raw.replace('\u00A0', ' ').replaceAll("\\s+", " ").trim().toLowerCase(Locale.ROOT);
+	}
+
+	static String stripChargeSuffix(String normalizedKey)
+	{
+		if (normalizedKey == null || normalizedKey.isEmpty())
+		{
+			return "";
+		}
+		return normalizedKey.replaceFirst("\\s+\\((?:\\d+|uncharged|empty|full)\\)$", "").trim();
+	}
+
+	static boolean clogItemNamesMatch(String a, String b)
+	{
+		String keyA = normalizeItemKey(a);
+		String keyB = normalizeItemKey(b);
+		if (keyA.isEmpty() || keyB.isEmpty())
+		{
+			return false;
+		}
+		if (keyA.equals(keyB))
+		{
+			return true;
+		}
+		String baseA = stripChargeSuffix(keyA);
+		String baseB = stripChargeSuffix(keyB);
+		return !baseA.isEmpty() && baseA.equals(baseB);
 	}
 
 	boolean recordNewClogItem(String itemName)
 	{
-		if (itemName == null)
-		{
-			return false;
-		}
-		String key = itemName.replace('\u00A0', ' ').trim().toLowerCase(Locale.ROOT);
+		String key = normalizeItemKey(itemName);
 		if (key.isEmpty())
 		{
 			return false;
@@ -155,16 +180,27 @@ final class KillCountTracker
 
 	boolean consumeNewClogFlag(String itemName)
 	{
-		if (itemName == null)
+		String key = normalizeItemKey(itemName);
+		if (key.isEmpty())
 		{
 			return false;
 		}
-		String key = itemName.replace('\u00A0', ' ').trim().toLowerCase(Locale.ROOT);
+		long now = System.currentTimeMillis();
 		Long ts = recentNewClogItems.get(key);
-		if (ts != null && System.currentTimeMillis() - ts < CLOG_CONSUME_TTL_MS)
+		if (ts != null && now - ts < CLOG_CONSUME_TTL_MS)
 		{
 			recentNewClogItems.remove(key);
 			return true;
+		}
+		String baseKey = stripChargeSuffix(key);
+		if (!baseKey.equals(key))
+		{
+			Long baseTs = recentNewClogItems.get(baseKey);
+			if (baseTs != null && now - baseTs < CLOG_CONSUME_TTL_MS)
+			{
+				recentNewClogItems.remove(baseKey);
+				return true;
+			}
 		}
 		return false;
 	}

@@ -2,12 +2,12 @@ package com.tinybad.varrockherald;
 
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 import net.runelite.api.Client;
 import net.runelite.api.ItemComposition;
+import net.runelite.api.ScriptID;
 import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.VarClientID;
 import net.runelite.api.widgets.Widget;
@@ -49,6 +49,7 @@ final class ClogPopupSuppressor
 	private String lastEvaluatedClogMain = null;
 	private boolean lastEvaluatedClogShouldHide = false;
 	private String lastNotifiedPopupMain = null;
+	private boolean notificationStarted = false;
 	private boolean nativePopupHiddenByUs = false;
 
 	ClogPopupSuppressor(
@@ -73,11 +74,11 @@ final class ClogPopupSuppressor
 
 	void markCelebrated(String itemName)
 	{
-		if (itemName == null || itemName.isBlank())
+		String key = KillCountTracker.normalizeItemKey(itemName);
+		if (key.isEmpty())
 		{
 			return;
 		}
-		String key = itemName.trim().toLowerCase(Locale.ROOT);
 		skippedBatchClogItems.remove(key);
 		celebratedClogItems.put(key, System.currentTimeMillis());
 		lastEvaluatedClogMain = null;
@@ -85,11 +86,11 @@ final class ClogPopupSuppressor
 
 	void markSkipped(String itemName, long now)
 	{
-		if (itemName == null || itemName.isBlank())
+		String key = KillCountTracker.normalizeItemKey(itemName);
+		if (key.isEmpty())
 		{
 			return;
 		}
-		String key = itemName.trim().toLowerCase(Locale.ROOT);
 		celebratedClogItems.remove(key);
 		skippedBatchClogItems.put(key, now);
 		lastEvaluatedClogMain = null;
@@ -106,6 +107,36 @@ final class ClogPopupSuppressor
 		skippedBatchClogItems.entrySet().removeIf(e -> now - e.getValue() > EXPIRE_WINDOW_MS);
 	}
 
+	void onScriptPreFired(int scriptId)
+	{
+		if (scriptId == ScriptID.NOTIFICATION_START)
+		{
+			notificationStarted = true;
+			return;
+		}
+		if (scriptId == ScriptID.NOTIFICATION_DELAY && notificationStarted)
+		{
+			notificationStarted = false;
+			String title = client.getVarcStrValue(VarClientID.NOTIFICATION_TITLE);
+			String cleanTitle = title != null ? Text.removeTags(title).trim() : "";
+			if (!COLLECTION_LOG_NOTIFICATION_TITLE.equalsIgnoreCase(cleanTitle))
+			{
+				return;
+			}
+			String mainText = client.getVarcStrValue(VarClientID.NOTIFICATION_MAIN);
+			if (mainText == null || mainText.isBlank() || mainText.equals(lastNotifiedPopupMain))
+			{
+				return;
+			}
+			lastNotifiedPopupMain = mainText;
+			String itemName = extractClogNotificationItemName(mainText);
+			if (itemName != null && popupClogConsumer != null)
+			{
+				popupClogConsumer.accept(itemName);
+			}
+		}
+	}
+
 	void onBeforeRender(boolean inWilderness)
 	{
 		int stage = client.getVarcIntValue(VarClientID.NOTIFICATION_STAGE);
@@ -119,7 +150,8 @@ final class ClogPopupSuppressor
 		}
 
 		String title = client.getVarcStrValue(VarClientID.NOTIFICATION_TITLE);
-		if (!COLLECTION_LOG_NOTIFICATION_TITLE.equalsIgnoreCase(title))
+		String cleanTitle = title != null ? Text.removeTags(title).trim() : "";
+		if (!COLLECTION_LOG_NOTIFICATION_TITLE.equalsIgnoreCase(cleanTitle))
 		{
 			lastNotifiedPopupMain = null;
 			restoreNativePopupIfHidden();
@@ -203,6 +235,7 @@ final class ClogPopupSuppressor
 		lastEvaluatedClogMain = null;
 		lastEvaluatedClogShouldHide = false;
 		lastNotifiedPopupMain = null;
+		notificationStarted = false;
 	}
 
 	static String extractClogNotificationItemName(String notificationMainText)
@@ -211,7 +244,11 @@ final class ClogPopupSuppressor
 		{
 			return null;
 		}
-		String stripped = Text.removeTags(notificationMainText).replace('\u00A0', ' ').trim();
+		String stripped = Text.removeTags(
+			notificationMainText
+				.replace("<br>", " ")
+				.replace("<n>", " ")
+		).replace('\u00A0', ' ').replaceAll("\\s+", " ").trim();
 		if (!stripped.regionMatches(true, 0, COLLECTION_LOG_NEW_ITEM_PREFIX, 0, COLLECTION_LOG_NEW_ITEM_PREFIX.length()))
 		{
 			return null;
@@ -227,7 +264,7 @@ final class ClogPopupSuppressor
 		{
 			return false;
 		}
-		String key = itemName.toLowerCase(Locale.ROOT);
+		String key = KillCountTracker.normalizeItemKey(itemName);
 		long now = System.currentTimeMillis();
 		Long celebratedAt = celebratedClogItems.get(key);
 		if (celebratedAt != null && now - celebratedAt < CELEBRATION_WINDOW_MS)
